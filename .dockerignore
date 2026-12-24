@@ -1,0 +1,9 @@
+.git
+**/.env
+data/
+bin/
+web/node_modules/
+deploy/docker-compose*.yml
+*.db
+*.db-*
+web/dist/

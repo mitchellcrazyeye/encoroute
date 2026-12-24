@@ -1,0 +1,7 @@
+# Intel Quick Sync (QSV) / VAAPI (Intel and AMD).
+#   docker compose -f docker-compose.yml -f docker-compose.vaapi.yml up -d
+# If the render node's group is not readable by root in the container, add its GID with group_add.
+services:
+  encoroute:
+    devices:
+      - /dev/dri:/dev/dri

@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --color-bg: #090b10;
+  --color-panel: #10131a;
+  --color-panel-2: #161a23;
+  --color-line: #232937;
+  --color-line-2: #2e3646;
+  --color-ink: #e6e9f0;
+  --color-ink-2: #a2aabb;
+  --color-ink-3: #6b7489;
+  --color-accent: #38bdf8;
+  --color-live: #34d399;
+  --color-warn: #fbbf24;
+  --color-bad: #f87171;
+  --color-encode: #f472b6;
+  --color-audio: #a78bfa;
+}
+
+@layer base {
+  html, body, #root { height: 100%; }
+  body { @apply bg-bg text-ink font-sans antialiased text-[13px]; }
+  ::selection { background: #38bdf855; }
+  * { scrollbar-width: thin; scrollbar-color: #2e3646 transparent; }
+  input, select, textarea { color-scheme: dark; }
+}
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-line-2 bg-panel-2 px-3 h-8 text-[13px] font-medium text-ink hover:bg-[#1d2230] hover:border-[#3a4457] disabled:opacity-50 disabled:pointer-events-none transition-colors whitespace-nowrap; }
+  .btn-primary { @apply border-transparent bg-accent text-[#04121c] hover:bg-[#7dd3fc] hover:border-transparent; }
+  .btn-danger { @apply border-[#5b2330] bg-[#2a1218] text-bad hover:bg-[#3a1820] hover:border-[#7a2d3d]; }
+  .btn-ghost { @apply border-transparent bg-transparent hover:bg-panel-2 hover:border-transparent text-ink-2 hover:text-ink; }
+  .btn-sm { @apply h-7 px-2 text-xs; }
+  .input { @apply w-full rounded-md border border-line-2 bg-[#0c0f15] px-2.5 h-8 text-[13px] text-ink placeholder:text-ink-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20; }
+  textarea.input { @apply h-auto py-2 font-mono text-xs; }
+  .label { @apply block text-[11px] font-medium uppercase tracking-wider text-ink-3 mb-1; }
+  .card { @apply rounded-lg border border-line bg-panel; }
+  .chip { @apply inline-flex items-center gap-1 rounded px-1.5 h-5 text-[10.5px] font-semibold uppercase tracking-wide; }
+  .mono { @apply font-mono; }
+  .table { @apply w-full text-left; }
+  .table th { @apply text-[11px] font-medium uppercase tracking-wider text-ink-3 px-3 py-2 border-b border-line; }
+  .table td { @apply px-3 py-2 border-b border-line/60 align-middle; }
+  .table tr:hover td { @apply bg-panel-2/40; }
+}
+
+/* React Flow, dark */
+.react-flow { --xy-background-color: transparent; }
+.react-flow__attribution { display: none; }
+.react-flow__handle { width: 10px; height: 10px; border: 2px solid #090b10; background: #6b7489; }
+.react-flow__handle.live { background: #34d399; }
+.react-flow__edge-path { stroke: #2e3646; stroke-width: 2; }
+.react-flow__edge.live .react-flow__edge-path { stroke: #34d399; }
+.react-flow__edge.encode .react-flow__edge-path { stroke: #f472b6; }
+.react-flow__edge.audio .react-flow__edge-path { stroke: #a78bfa80; stroke-dasharray: 5 4; }
+.react-flow__edge.audio.live .react-flow__edge-path { stroke: #a78bfa; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: #38bdf8; }
+.react-flow__controls { box-shadow: none; border: 1px solid #232937; border-radius: 8px; overflow: hidden; }
+.react-flow__controls-button { background: #10131a; border-bottom: 1px solid #232937; fill: #a2aabb; }
+.react-flow__controls-button:hover { background: #161a23; }
+.react-flow__minimap { background: #10131a; border: 1px solid #232937; border-radius: 8px; }
+
+@keyframes pulse-dot { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+.pulse { animation: pulse-dot 1.6s ease-in-out infinite; }

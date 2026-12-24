@@ -1,0 +1,24 @@
+# Caddy terminates HTTPS / WSS / HTTP/3 and obtains certificates automatically
+# (Let's Encrypt or ZeroSSL; no email needed). With ENCOROUTE_DOMAIN=localhost it uses
+# its own local CA, which browsers warn about until you trust it.
+{
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$ENCOROUTE_DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		-Server
+		# Turn on once the real domain works over HTTPS:
+		# Strict-Transport-Security "max-age=31536000"
+	}
+
+	# Dashboard, REST API, WebSocket, and (from Step 3) WHIP/WHEP signalling, HLS and players.
+	reverse_proxy encoroute:8080 {
+		# Stream LL-HLS parts and long-poll playlist responses immediately.
+		flush_interval -1
+	}
+}

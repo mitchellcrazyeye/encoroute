@@ -1,0 +1,15 @@
+/bin/
+/data/
+deploy/.env
+*.db
+*.db-wal
+*.db-shm
+master.key
+web/node_modules/
+deploy/local-test.env
+web/dist/
+*.exe
+*.tsbuildinfo
+.env
+*.pem
+*.key

@@ -1,0 +1,2226 @@
+openapi: 3.1.0
+info:
+  title: Encoroute API
+  version: 0.5.0
+  summary: Control plane for Encoroute by Signal Media.
+  description: |
+    Authenticate with `Authorization: Bearer <token>`, where the token is either
+
+    * an **API key** (`enc_live_…` / `enc_test_…`), created under `/api-keys` and limited to its scopes, or
+    * a **dashboard access token** from `/auth/login` (15 minutes; renew with `/auth/refresh`, which uses an HttpOnly cookie).
+
+    Errors use RFC 9457 `application/problem+json`. Lists return `{ "data": [...], "next_cursor": "…" }`;
+    pass `cursor` to get the next page.
+
+    v0.3 (Step 3) adds the signal router: **inputs** (push, pull, test pattern), **routes** (passthrough) and
+    **outputs** (push destinations and playback endpoints), plus the WHIP, WHEP and HLS media endpoints, which are
+    served from the site root rather than `/api/v1`.
+
+    v0.4 (Step 4) adds **transcode profiles** (the only way video is ever encoded), **audio maps**, automatic
+    audio-only conversion where a protocol needs it (AAC→Opus for WebRTC, Opus→AAC for RTMP), **failover** to a
+    backup input or a pre-conformed slate, the **DVR** window, **clips** and **recordings** with S3 upload.
+
+    Media listeners: RTMP `:1935`, RTMPS `:1936`, RTSP `:8554`, RTSPS `:8322`, SRT `:8890/udp`, WebRTC ICE `:8189` (UDP and TCP).
+    Publish with the input's stream key (`rtmp://host/live/<key>`, `srt://host:8890?streamid=publish:<key>`,
+    `rtsp://host:8554/live/<key>`); play an output at `/play/<output-id>` (RTMP/RTSP) or `streamid=read:<output-id>` (SRT).
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+tags:
+  - name: Setup
+  - name: Auth
+  - name: Users
+  - name: API keys
+  - name: Inputs
+  - name: Routes
+  - name: Outputs
+  - name: WebRTC & HLS
+  - name: Transcoding & slates
+  - name: DVR, clips & recordings
+  - name: Alerts
+  - name: Embed players
+  - name: Storage
+  - name: Timelapses
+    description: Stills saved from a source on an interval (decoded from keyframes, no encoding), exported as MP4, WebM, GIF or a zip of images.
+  - name: Media library
+    description: Uploaded video and audio files, prepared once (copied when their codecs fit, converted once otherwise) and played by file inputs without encoding.
+  - name: Events & audit
+  - name: System
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Liveness and database check
+      security: []
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  version: { type: string }
+        "503": { description: Database unavailable }
+
+  /setup:
+    get:
+      tags: [Setup]
+      summary: Whether the first owner still needs to be created
+      security: []
+      responses:
+        "200":
+          description: Setup state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  needs_setup: { type: boolean }
+    post:
+      tags: [Setup]
+      summary: Create the first owner
+      description: >
+        Only works while no users exist. Requires the one-time setup token printed in the server log
+        at startup. Not needed if ENCOROUTE_ADMIN_EMAIL and ENCOROUTE_ADMIN_PASSWORD were set.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [setup_token, email, password]
+              properties:
+                setup_token: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10, maxLength: 256 }
+                display_name: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/Session" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in to the dashboard
+      description: Returns an access token and sets the `enc_refresh` HttpOnly cookie. Limited to 10 attempts per minute per IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Exchange the refresh cookie for a new access token
+      description: >
+        Rotates the refresh token. Presenting a refresh token that was already used revokes the whole
+        session (stolen-token protection), so clients must not refresh concurrently.
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke the current session
+      security: []
+      responses:
+        "204": { description: Logged out; access tokens of this session stop working immediately }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Who am I
+      responses:
+        "200":
+          description: The authenticated user or API key, and its scopes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: { type: string, enum: [user, api_key] }
+                  id: { type: string }
+                  name: { type: string }
+                  scopes: { type: array, items: { type: string } }
+                  user: { $ref: "#/components/schemas/User" }
+                  api_key: { $ref: "#/components/schemas/APIKey" }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /auth/password:
+    post:
+      tags: [Auth]
+      summary: Change your own password
+      description: Signs out all your sessions and returns a new one. Dashboard users only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 10, maxLength: 256 }
+      responses:
+        "200": { $ref: "#/components/responses/Session" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /auth/ws-ticket:
+    post:
+      tags: [Auth]
+      summary: Get a single-use WebSocket ticket
+      description: Browsers cannot send headers on WebSocket requests. Open `/ws?ticket=…` within 30 seconds.
+      responses:
+        "201":
+          description: Ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: { type: string }
+                  expires_at: { type: string, format: date-time }
+                  url: { type: string }
+
+  /ws:
+    get:
+      tags: [Events & audit]
+      summary: WebSocket for live events and telemetry
+      description: |
+        Authenticate with a bearer header (API clients) or `?ticket=` (browsers). Messages are JSON:
+
+        * send `{"op":"subscribe","topics":["events","system","stream:<id>"]}` (needs `events:read`, `system:read`, `stats:read`)
+        * receive `{"type":"event","topic":"events","data":{…},"ts":…}`
+      security: [bearer: [], {}]
+      parameters:
+        - { name: ticket, in: query, schema: { type: string } }
+      responses:
+        "101": { description: Switching protocols }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /scopes:
+    get:
+      tags: [API keys]
+      summary: List scopes and what each role grants
+      responses:
+        "200":
+          description: Scopes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scopes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                  roles:
+                    type: object
+                    additionalProperties: { type: array, items: { type: string } }
+
+  /users:
+    get:
+      tags: [Users]
+      summary: List users
+      description: "Scope: users:admin"
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UserList" }
+    post:
+      tags: [Users]
+      summary: Create a user
+      description: "Scope: users:admin. Only owners can create owners or admins."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, role]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10 }
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /users/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Users]
+      summary: Get a user
+      responses:
+        "200":
+          description: User
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "404": { $ref: "#/components/responses/Problem" }
+    patch:
+      tags: [Users]
+      summary: Update a user
+      description: Changing role, password or disabling signs the user out everywhere. The last owner cannot be demoted or disabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+                display_name: { type: string }
+                role: { $ref: "#/components/schemas/Role" }
+                disabled: { type: boolean }
+                password: { type: string, minLength: 10 }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "403": { $ref: "#/components/responses/Problem" }
+        "409": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Users]
+      summary: Delete a user
+      responses:
+        "204": { description: Deleted }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /api-keys:
+    get:
+      tags: [API keys]
+      summary: List API keys
+      description: "Scope: keys:admin"
+      parameters:
+        - { name: include_revoked, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200":
+          description: Keys (secrets are never returned)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/APIKey" } }
+    post:
+      tags: [API keys]
+      summary: Create an API key
+      description: >
+        Scope: keys:admin. You can only grant scopes you hold yourself. The full key is returned
+        **once** in `key`; only a hash is stored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, maxLength: 100 }
+                scopes: { type: array, items: { type: string }, minItems: 1, example: [inputs:read, stats:read] }
+                environment: { type: string, enum: [live, test], default: live }
+                expires_in_days: { type: integer, minimum: 0, maximum: 3650, description: "0 = never expires" }
+                allowed_cidrs: { type: array, items: { type: string }, example: ["203.0.113.0/24"] }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  api_key: { $ref: "#/components/schemas/APIKey" }
+                  key: { type: string, example: enc_live_AbC123xY_… }
+                  notice: { type: string }
+        "403": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /api-keys/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [API keys]
+      summary: Get an API key
+      responses:
+        "200":
+          description: Key
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/APIKey" }
+    delete:
+      tags: [API keys]
+      summary: Revoke an API key
+      description: Takes effect immediately.
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /storage-targets:
+    get:
+      tags: [Storage]
+      summary: List storage targets
+      description: "Scope: storage:read"
+      responses:
+        "200":
+          description: Targets (credentials are never returned)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/StorageTarget" } }
+    post:
+      tags: [Storage]
+      summary: Create a storage target
+      description: "Scope: storage:write. Credentials are encrypted at rest with the master key."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StorageTargetInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageTarget" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /storage-targets/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Storage]
+      summary: Get a storage target
+      responses:
+        "200":
+          description: Target
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageTarget" }
+    patch:
+      tags: [Storage]
+      summary: Update a storage target
+      description: Omitted fields are unchanged. Send `access_key`/`secret_key` only to replace them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StorageTargetInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StorageTarget" }
+    delete:
+      tags: [Storage]
+      summary: Delete a storage target
+      responses:
+        "204": { description: Deleted }
+
+  /storage-targets/{id}/test:
+    post:
+      tags: [Storage]
+      summary: Check a storage target works
+      description: Local targets write and delete a probe file; S3 targets check the bucket and write and delete a probe object.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+                  error: { type: string }
+
+  /inputs:
+    get:
+      tags: [Inputs]
+      summary: List inputs
+      description: "Scope: inputs:read. Each input includes its live `status` and ingest URLs (with a `<stream-key>` placeholder)."
+      responses:
+        "200":
+          description: Inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Input" } }
+    post:
+      tags: [Inputs]
+      summary: Create an input
+      description: |
+        Scope: inputs:write.
+
+        * **push**: Encoroute generates a stream key (`sk_…`). It is returned **once**, in `stream_key` and in the `ingest` URLs.
+        * **pull**: give `source_url`. Credentials in the URL (user:pass, `?passphrase=`, `?streamid=`, tokens) are
+          encrypted at rest and the stored `source_url` is redacted. `on_demand` defaults to **false** (always connected).
+        * **test**: `source_url` like `test://1080p60`, `test://720p30?mode=loop`. SMPTE bars, time-of-day timecode,
+          1 kHz tone at -18 dBFS. Test generators run only while something is watching, and identical patterns share one generator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InputRequest" }
+            examples:
+              push: { value: { name: Studio A, mode: push, protocol: rtmp } }
+              pull: { value: { name: Camera 1, mode: pull, protocol: rtsp, source_url: "rtsp://user:pass@10.0.0.5:554/stream1", on_demand: true } }
+              test: { value: { name: Bars, mode: test, source_url: "test://1080p60", test_options: { label: STUDIO A, tone_hz: 1000 } } }
+      responses:
+        "201":
+          description: Created (push inputs include `stream_key` once)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Input" }
+        "409": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /inputs/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Inputs]
+      summary: Get an input with its live status
+      responses:
+        "200":
+          description: Input
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Input" }
+    patch:
+      tags: [Inputs]
+      summary: Update an input
+      description: "Scope: inputs:write. Omitted fields are unchanged. Changing the source restarts the puller; disabling disconnects the publisher."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/InputRequest" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Input" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Inputs]
+      summary: Delete an input (and its routes and outputs)
+      responses:
+        "204": { description: Deleted }
+
+  /inputs/{id}/rotate-key:
+    post:
+      tags: [Inputs]
+      summary: Rotate a push input's stream key
+      description: "Scope: inputs:write. The current publisher is disconnected. The new key is returned once."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: Input with the new `stream_key`
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Input" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /routes:
+    get:
+      tags: [Routes]
+      summary: List routes
+      description: "Scope: routes:read"
+      parameters:
+        - { name: input_id, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Routes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Route" } }
+    post:
+      tags: [Routes]
+      summary: Create a route
+      description: |
+        Scope: routes:write. A route carries an input to its outputs. Without `profile_id` it is passthrough (`mode: copy`):
+        video is never encoded. Attach a transcode profile to encode video.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Route" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /routes/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Routes]
+      summary: Get a route
+      responses:
+        "200":
+          description: Route
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Route" }
+    patch:
+      tags: [Routes]
+      summary: Update a route
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteRequest" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Route" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Routes]
+      summary: Delete a route (and its outputs)
+      responses:
+        "204": { description: Deleted }
+
+  /outputs:
+    get:
+      tags: [Outputs]
+      summary: List outputs
+      description: "Scope: outputs:read"
+      parameters:
+        - { name: route_id, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Outputs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Output" } }
+    post:
+      tags: [Outputs]
+      summary: Create an output
+      description: |
+        Scope: outputs:write.
+
+        * **push** (rtmp, rtmps, srt, rtsp, rtsps): Encoroute connects to `url` and reconnects with backoff up to
+          `reconnect_max_s`. The stream key is encrypted at rest and never returned. For RTMP it is appended to the URL path;
+          for SRT it becomes the `streamid`.
+        * **pull** (rtmp, rtsp, srt, hls, llhls, whep): a playback endpoint. One rtmp output serves both RTMP and RTMPS,
+          and one rtsp output serves both RTSP and RTSPS. With `access: token` (the default), players need a token from
+          `POST /outputs/{id}/token`.
+
+        The compatibility planner (`status.plan`) decides which tracks each output carries without encoding. When an output
+        can't carry the source as-is it is marked `incompatible`, with a `suggest`ed fix, and never transcoded automatically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutputRequest" }
+            examples:
+              youtube: { value: { route_id: "01J…", name: YouTube, mode: push, protocol: rtmps, url: "rtmps://a.rtmps.youtube.com/live2", stream_key: "xxxx-xxxx-xxxx-xxxx" } }
+              llhls: { value: { route_id: "01J…", name: Web player, mode: pull, protocol: llhls, access: public } }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Output" }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /outputs/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Outputs]
+      summary: Get an output with its live status
+      responses:
+        "200":
+          description: Output
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Output" }
+    patch:
+      tags: [Outputs]
+      summary: Update an output
+      description: Omitted fields are unchanged. Send `stream_key` / `srt_passphrase` only to replace them. A running push restarts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OutputRequest" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Output" }
+        "422": { $ref: "#/components/responses/Problem" }
+    delete:
+      tags: [Outputs]
+      summary: Delete an output
+      responses:
+        "204": { description: Deleted }
+
+  /outputs/{id}/token:
+    post:
+      tags: [Outputs]
+      summary: Issue a playback token for a pull output
+      description: |
+        Scope: outputs:write. Tokens are signed (HMAC) and bound to the output; they expire after `ttl_s` and need no storage.
+        Send them as `?token=` (RTMP, RTSP, HLS, WHEP), as `Authorization: Bearer` (WHEP), or in the SRT stream id
+        (`read:<output-id>:<token>`).
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ttl_s: { type: integer, minimum: 60, maximum: 2592000, default: 3600 }
+      responses:
+        "200":
+          description: Token and ready-to-use URLs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { type: string }
+                  expires_at: { type: integer, description: Unix milliseconds }
+                  playback: { type: array, items: { $ref: "#/components/schemas/PlaybackURL" } }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /whip/{slug}:
+    servers: [{ url: / }]
+    post:
+      tags: [WebRTC & HLS]
+      summary: WHIP ingest (RFC 9725)
+      description: |
+        Publish H.264 + Opus over WebRTC into a push input. Send the input's stream key as `Authorization: Bearer <key>`.
+        Trickle ICE is not supported: send a complete offer. The answer's `Location` header is the session URL for DELETE.
+      security: []
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: Authorization, in: header, required: true, schema: { type: string, example: "Bearer sk_…" } }
+      requestBody:
+        required: true
+        content:
+          application/sdp: { schema: { type: string } }
+      responses:
+        "201":
+          description: SDP answer
+          headers:
+            Location: { schema: { type: string, example: /whip/studio-a/01J… } }
+          content:
+            application/sdp: { schema: { type: string } }
+        "401": { description: Bad stream key }
+
+  /whip/{slug}/{session}:
+    servers: [{ url: / }]
+    delete:
+      tags: [WebRTC & HLS]
+      summary: End a WHIP session
+      security: []
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - { name: session, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Ended }
+
+  /whep/{output}:
+    servers: [{ url: / }]
+    post:
+      tags: [WebRTC & HLS]
+      summary: WHEP playback
+      description: |
+        Play a pull output of protocol `whep`. WebRTC carries H.264 without B-frames and Opus. If the source has B-frames or
+        HEVC, the request fails with 422 and a suggestion (use LL-HLS, or change the encoder); video is never transcoded
+        automatically. AAC audio is converted to Opus automatically (audio only; video is copied).
+      security: []
+      parameters:
+        - { name: output, in: path, required: true, schema: { type: string } }
+        - { name: token, in: query, schema: { type: string }, description: "Or Authorization: Bearer <token>" }
+      requestBody:
+        required: true
+        content:
+          application/sdp: { schema: { type: string } }
+      responses:
+        "201":
+          description: SDP answer
+          headers:
+            Location: { schema: { type: string } }
+          content:
+            application/sdp: { schema: { type: string } }
+        "401": { description: Missing or invalid token }
+        "404": { description: Unknown output, or the input is offline }
+        "422": { description: Source incompatible with WebRTC (see message) }
+
+  /whep/{output}/{session}:
+    servers: [{ url: / }]
+    delete:
+      tags: [WebRTC & HLS]
+      summary: End a WHEP session
+      security: []
+      parameters:
+        - { name: output, in: path, required: true, schema: { type: string } }
+        - { name: session, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Ended }
+
+  /hls/{output}/index.m3u8:
+    servers: [{ url: / }]
+    get:
+      tags: [WebRTC & HLS]
+      summary: HLS / LL-HLS playlist
+      description: |
+        Play a pull output of protocol `hls` (fMP4, 2 s segments) or `llhls` (Low-Latency HLS, 200 ms parts).
+        The token query parameter is carried into every playlist and segment URL. One packager per output is shared by
+        all viewers and stops 30 s after the last request.
+      security: []
+      parameters:
+        - { name: output, in: path, required: true, schema: { type: string } }
+        - { name: token, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Multivariant playlist
+          content:
+            application/vnd.apple.mpegurl: { schema: { type: string } }
+        "401": { description: Missing or invalid token }
+        "404": { description: Unknown output, or the input is offline }
+
+  /inputs/{id}/switch:
+    post:
+      tags: [Inputs]
+      summary: Force the program to the slate or backup, or return to automatic
+      description: |
+        Scope: inputs:write. `slate` and `backup` hold the program on that source until `auto` is sent; `auto` restores
+        the primary at its next keyframe if it is healthy. Every switch is passthrough (no encoding).
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [to], properties: { to: { type: string, enum: [slate, backup, auto] } } }
+      responses:
+        "200": { description: Input status, content: { application/json: { schema: { $ref: "#/components/schemas/InputStatus" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /inputs/{id}/end:
+    post:
+      tags: [Inputs]
+      summary: End the stream
+      description: |
+        Scope: inputs:write. Disables the input: any backup or slate goes off air, the source is disconnected and every
+        output closes, so destinations such as YouTube see the broadcast end. The source cannot reconnect until the
+        input is enabled again (`PATCH /inputs/{id}` with `{"enabled": true}`). To let a stream end when the signal
+        drops while keeping the input ready, set `failover_enabled: false` instead.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: The input, now disabled, content: { application/json: { schema: { $ref: "#/components/schemas/Input" } } } }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /inputs/{id}/dvr:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: DVR window and a signed playlist URL
+      description: "Scope: dvr:read. The playlist (`/hls/{input}/dvr.m3u8?token=…`, valid 6 h) scrubs back through the window."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: DVR state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dvr: { $ref: "#/components/schemas/DVRStatus" }
+                  playlist_url: { type: string }
+                  expires_at: { type: integer }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /streams/{id}/clip:
+    post:
+      tags: [DVR, clips & recordings]
+      summary: Cut a clip from the DVR window
+      description: |
+        Scope: clips:write. `{id}` is the input id (also available as `POST /inputs/{id}/clip`). The clip covers
+        `[now − end_offset − seconds, now − end_offset]`, starts on the keyframe at or before the start, and is remuxed
+        (no encoding) to an MP4 with the moov atom first. `precise: true` re-encodes the clip so it starts on the exact
+        frame. `destination` `s3` or `both` uploads to `storage_id` (default: the default storage target).
+        Emits `recording.clip_ready` with a download URL and, for S3, the object URL.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                seconds: { type: integer, minimum: 1, maximum: 3600, default: 30 }
+                end_offset: { type: integer, minimum: 0, default: 0, description: Seconds before now the clip ends }
+                precise: { type: boolean, default: false }
+                destination: { type: string, enum: [local, s3, both], default: local }
+                storage_id: { type: string }
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema: { type: object, properties: { clip_id: { type: string }, status: { type: string }, status_url: { type: string } } }
+        "409": { description: DVR is not enabled for this input }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /clips:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: List clips
+      description: "Scope: recordings:read"
+      parameters: [{ name: input_id, in: query, schema: { type: string } }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Clips, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Clip" } } } } } } }
+
+  /clips/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Get a clip
+      responses:
+        "200": { description: Clip, content: { application/json: { schema: { $ref: "#/components/schemas/Clip" } } } }
+    delete:
+      tags: [DVR, clips & recordings]
+      summary: Delete a clip (and its local file)
+      responses:
+        "204": { description: Deleted }
+
+  /clips/{id}/download:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Download a clip
+      description: Sends the local file, or redirects (302) to the object in S3 with a presigned URL valid for 1 hour.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: MP4, content: { video/mp4: { schema: { type: string, format: binary } } } }
+        "302": { description: Redirect to the S3 object }
+
+  /inputs/{id}/recordings:
+    post:
+      tags: [DVR, clips & recordings]
+      summary: Start recording an input now
+      description: |
+        Scope: recordings:write. Recordings hard-link DVR segments (nothing is written twice and nothing is encoded) and
+        are finalised as fragmented MP4 or MKV when stopped (and hourly or every 1 GiB if `record_rotate` says so).
+        With `record_storage_id` set on the input, files are uploaded and, with `record_delete_local`, removed locally.
+        `record_enabled: true` on the input records every live session automatically.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "201": { description: Started, content: { application/json: { schema: { $ref: "#/components/schemas/Recording" } } } }
+
+  /recordings:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: List recordings
+      description: "Scope: recordings:read"
+      parameters: [{ name: input_id, in: query, schema: { type: string } }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: Recordings, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Recording" } } } } } } }
+
+  /recordings/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Get a recording with its files
+      responses:
+        "200": { description: Recording, content: { application/json: { schema: { $ref: "#/components/schemas/Recording" } } } }
+    delete:
+      tags: [DVR, clips & recordings]
+      summary: Delete a stopped recording and its local files
+      responses:
+        "204": { description: Deleted }
+        "409": { description: Still recording }
+
+  /recordings/{id}/stop:
+    post:
+      tags: [DVR, clips & recordings]
+      summary: Stop a recording
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: Finalising, content: { application/json: { schema: { $ref: "#/components/schemas/Recording" } } } }
+
+  /recordings/{id}/files/{file}/download:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Download a recording file
+      parameters: [{ $ref: "#/components/parameters/ID" }, { name: file, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: File }
+        "302": { description: Redirect to the S3 object }
+
+  /profiles:
+    get:
+      tags: [Transcoding & slates]
+      summary: List transcode profiles
+      description: "Scope: profiles:read"
+      responses:
+        "200": { description: Profiles, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Profile" } } } } } } }
+    post:
+      tags: [Transcoding & slates]
+      summary: Create a transcode profile
+      description: |
+        Scope: profiles:write. A profile is attached to a route (`profile_id`); it is the **only** way video gets encoded.
+        Several renditions form an ABR ladder run by one ffmpeg that decodes once (`split`) and encodes each rung;
+        a `copy` rung passes the source through. Outputs pick a rung with `rendition`. The process runs only while an
+        output or viewer uses it, and is shared by all of them. `hw_accel: auto` uses NVENC, QSV or VA-API when
+        `GET /system/capabilities` lists it, else libx264.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Profile" }
+            example: { name: "Web ladder", audio_codec: aac, audio_bitrate: 128000, renditions: [ { name: 720p, video_codec: h264, width: 1280, height: 720, bitrate: 3000000 }, { name: 360p, video_codec: h264, width: 640, height: 360, bitrate: 800000 }, { name: source, video_codec: copy } ] }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /profiles/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get:
+      tags: [Transcoding & slates]
+      summary: Get a profile
+      responses:
+        "200": { description: Profile, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+    patch:
+      tags: [Transcoding & slates]
+      summary: Update a profile (outputs using it restart)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+    delete:
+      tags: [Transcoding & slates]
+      summary: Delete a profile
+      responses:
+        "204": { description: Deleted }
+        "409": { description: A route uses it }
+
+  /slates:
+    get:
+      tags: [Transcoding & slates]
+      summary: List slates
+      description: "Scope: profiles:read. `slate_builtin` (\"Signal interrupted\") always exists."
+      responses:
+        "200": { description: Slates, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Slate" } } } } } } }
+    post:
+      tags: [Transcoding & slates]
+      summary: Upload a slate
+      description: |
+        Scope: profiles:write. A PNG/JPEG still or an MP4/MOV clip (up to 200 MB; clips loop, first 10 s). When an input
+        using it first goes live, the slate is encoded **once**, offline at the lowest priority, in that input's exact
+        format; failover then replays it with no encoding.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, name]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string }
+                audio: { type: string, enum: [silence, tone], default: silence }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Slate" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /slates/{id}:
+    delete:
+      tags: [Transcoding & slates]
+      summary: Delete a slate (not the built-in one)
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+
+  /system/capabilities:
+    get:
+      tags: [System]
+      summary: What this host's ffmpeg can encode
+      description: "Scope: system:read. Hardware encoders are listed only if a one-frame test encode succeeded."
+      responses:
+        "200": { description: Capabilities }
+
+  /system/encoders:
+    get:
+      tags: [System]
+      summary: Running ffmpeg processes and why
+      description: "Scope: system:read. `video_encoders_running` counts processes that encode video right now."
+      responses:
+        "200": { description: Processors }
+
+  /hls/{input}/dvr.m3u8:
+    servers: [{ url: / }]
+    get:
+      tags: [WebRTC & HLS]
+      summary: DVR playlist (scrub back through the window)
+      description: Use the signed URL from `GET /inputs/{id}/dvr`. Segments carry EXT-X-PROGRAM-DATE-TIME.
+      security: []
+      parameters: [{ name: input, in: path, required: true, schema: { type: string } }, { name: token, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Playlist, content: { application/vnd.apple.mpegurl: { schema: { type: string } } } }
+        "401": { description: Missing or invalid token }
+
+  /events:
+    get:
+      tags: [Events & audit]
+      summary: List events
+      description: "Scope: events:read"
+      parameters:
+        - { name: type, in: query, schema: { type: string, example: stream.started } }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200":
+          description: Events, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/Event" } }
+                  next_cursor: { type: string }
+
+  /audit-log:
+    get:
+      tags: [Events & audit]
+      summary: List audit entries
+      description: "Scope: audit:read"
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200":
+          description: Audit entries, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/AuditEntry" } }
+                  next_cursor: { type: string }
+
+  /system/info:
+    get:
+      tags: [System]
+      summary: Version, uptime and runtime stats
+      description: "Scope: system:read"
+      responses:
+        "200": { description: System info, content: { application/json: { schema: { type: object } } } }
+
+  /system/tls:
+    get:
+      tags: [System]
+      summary: Certificate used for RTMPS and RTSPS
+      description: "Scope: system:read"
+      responses:
+        "200":
+          description: TLS status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  source: { type: string, enum: [acme, self-signed] }
+                  domain: { type: string }
+                  path: { type: string }
+                  not_after: { type: string, format: date-time }
+                  issuer: { type: string }
+
+  /inputs/{id}/preview:
+    get:
+      tags: [Inputs]
+      summary: Short-lived preview URLs for the dashboard
+      description: |
+        Scope: inputs:read. Returns WHEP and LL-HLS URLs (token-protected, valid 2 hours) that play the input as received.
+        Nothing is encoded for the preview; WebRTC needs Opus audio, so an AAC source is played over LL-HLS
+        when the host cannot convert audio (WHEP then answers 503).
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: Preview URLs
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  whep_url: { type: string }
+                  llhls_url: { type: string }
+                  expires_at: { type: integer }
+
+  /inputs/{id}/history:
+    get:
+      tags: [Inputs]
+      summary: Recent bitrate/fps samples (up to 1 hour, one per second)
+      description: "Scope: stats:read."
+      parameters: [{ $ref: "#/components/parameters/ID" }, { name: seconds, in: query, schema: { type: integer, default: 300, maximum: 3600 } }]
+      responses:
+        "200":
+          description: Samples, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        t: { type: integer, description: unix ms }
+                        kbps: { type: number }
+                        fps: { type: number }
+                        live: { type: boolean }
+
+  /media:
+    get:
+      tags: [Media library]
+      summary: List the library
+      description: "Scope: inputs:read. `bytes` is the library's total size; `disk_free` the server's free space."
+      responses: { "200": { description: Library, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/MediaItem" } }, bytes: { type: integer }, disk_free: { type: integer } } } } } } }
+    post:
+      tags: [Media library]
+      summary: Upload a video or audio file
+      description: |
+        Scope: inputs:write. multipart/form-data, streamed to disk, up to 4 GB. Send `name` and `level` before `file`.
+        The item is created with status `processing` and prepared in the background (one at a time, lowest priority):
+        H.264/H.265 video and AAC 48 kHz stereo audio are copied into a fast-start MP4 (M4A for audio); anything else
+        is encoded once. Video without sound gets a silent track so every file has the same layout.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                name: { type: string, description: Defaults to the file name }
+                level: { type: string, enum: [original, normalize, background], default: original, description: "normalize: −16 LUFS; background: −24 LUFS (a music bed). Both re-encode the audio once." }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/MediaItem" } } } }
+        "413": { $ref: "#/components/responses/Problem" }
+        "422": { $ref: "#/components/responses/Problem" }
+        "507": { $ref: "#/components/responses/Problem" }
+  /media/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get: { tags: [Media library], summary: Get a library item, responses: { "200": { description: The item, content: { application/json: { schema: { $ref: "#/components/schemas/MediaItem" } } } } } }
+    patch:
+      tags: [Media library]
+      summary: Rename a library item
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string } } } } } }
+      responses: { "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/MediaItem" } } } } }
+    delete:
+      tags: [Media library]
+      summary: Delete a library item and its file
+      responses: { "204": { description: Deleted }, "409": { description: "A file input's playlist still holds it (`used_by`)" } }
+  /public/media/{id}/{what}:
+    get:
+      tags: [Media library]
+      summary: The prepared file (range requests) or its thumbnail
+      description: "Auth: `token` from the item's `file_url`. `download=1` sets an attachment filename."
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: what, in: path, required: true, schema: { type: string, enum: [file, thumb] } }
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses: { "200": { description: The file }, "401": { $ref: "#/components/responses/Problem" } }
+  /inputs/{id}/playlist:
+    post:
+      tags: [Inputs]
+      summary: Skip to the next file, or play a file input's playlist from the top
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [command], properties: { command: { type: string, enum: [next, restart] } } } } } }
+      responses: { "200": { description: Done, content: { application/json: { schema: { type: object, properties: { playing: { $ref: "#/components/schemas/PlayStatus" } } } } } }, "409": { description: Not a file input } }
+  /timelapses:
+    get:
+      tags: [Timelapses]
+      summary: List timelapses with their status and frame counts
+      description: "Scope: outputs:read."
+      responses: { "200": { description: Timelapses, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/Timelapse" } } } } } } } }
+    post:
+      tags: [Timelapses]
+      summary: Add a timelapse to a route
+      description: |
+        Scope: outputs:write. The timelapse reads the route's input directly (the route's profile is not used), and
+        each still is decoded from a keyframe already in the stream, so capturing never encodes video. Frames land on
+        round times (an interval of 60 s captures at :00 each minute). If the source's keyframes are further apart than
+        the interval, frames are a keyframe apart (`status.effective_interval_s`).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Timelapse" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Timelapse" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+  /timelapses/{id}:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get: { tags: [Timelapses], summary: Get a timelapse, responses: { "200": { description: The timelapse, content: { application/json: { schema: { $ref: "#/components/schemas/Timelapse" } } } } } }
+    patch:
+      tags: [Timelapses]
+      summary: Change a timelapse
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/Timelapse" } } } }
+      responses: { "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/Timelapse" } } } }, "422": { $ref: "#/components/responses/Problem" } }
+    delete: { tags: [Timelapses], summary: Delete a timelapse with its frames and exports, responses: { "204": { description: Deleted } } }
+  /timelapses/{id}/capture:
+    post:
+      tags: [Timelapses]
+      summary: Save a frame now
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses: { "200": { description: The new frame, content: { application/json: { schema: { $ref: "#/components/schemas/TimelapseFrame" } } } }, "409": { $ref: "#/components/responses/Problem" } }
+  /timelapses/{id}/frames:
+    get:
+      tags: [Timelapses]
+      summary: List frames, sampled evenly over a range
+      description: |
+        Scope: outputs:read. Returns about `sample` frames (default 500, 0 = all) spread over `from`–`to` (unix ms),
+        the exact `count` in that range, and `image_url` with a 6 h token: replace `{frame}` with a frame id or `latest`.
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: from, in: query, schema: { type: integer } }
+        - { name: to, in: query, schema: { type: integer } }
+        - { name: sample, in: query, schema: { type: integer, default: 500 } }
+      responses:
+        "200":
+          description: Frames
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/TimelapseFrame" } }
+                  count: { type: integer }
+                  token: { type: string }
+                  image_url: { type: string }
+  /public/timelapses/{id}/frames/{frame}:
+    get:
+      tags: [Timelapses]
+      summary: One still (token from the frame list; add download=1 to save it)
+      security: []
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: frame, in: path, required: true, schema: { type: string }, description: Frame id or latest }
+        - { name: token, in: query, required: true, schema: { type: string } }
+      responses: { "200": { description: The image }, "401": { $ref: "#/components/responses/Problem" } }
+  /timelapses/{id}/exports:
+    parameters: [{ $ref: "#/components/parameters/ID" }]
+    get: { tags: [Timelapses], summary: List exports, responses: { "200": { description: Exports, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/TimelapseExport" } } } } } } } } }
+    post:
+      tags: [Timelapses]
+      summary: Export a range of frames as video
+      description: |
+        Scope: outputs:write. Exports run one at a time at low priority. Set `fps`, or `duration_s` to fit a length
+        (frames are skipped above 60 fps). `step` uses every Nth frame. `zip` packs the original images.
+        Event `timelapse.export_ready` fires when done (after the upload, for storage destinations).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TimelapseExportRequest" } } } }
+      responses: { "202": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/TimelapseExport" } } } }, "422": { $ref: "#/components/responses/Problem" } }
+  /timelapse-exports/{id}/download:
+    get:
+      tags: [Timelapses]
+      summary: Download an export (link=1 returns a 10-minute signed URL)
+      parameters: [{ $ref: "#/components/parameters/ID" }, { name: link, in: query, schema: { type: string, enum: ["1"] } }]
+      responses: { "200": { description: The file }, "302": { description: Redirect to the object in storage } }
+  /timelapse-exports/{id}:
+    delete: { tags: [Timelapses], summary: Delete an export, parameters: [{ $ref: "#/components/parameters/ID" }], responses: { "204": { description: Deleted } } }
+
+  /alerts/event-types:
+    get:
+      tags: [Alerts]
+      summary: Event types a rule can match
+      description: "Scope: alerts:read. Rules also accept `prefix.*` and `*`."
+      responses:
+        "200": { description: Event types }
+
+  /alerts/channels:
+    get:
+      tags: [Alerts]
+      summary: List alert channels
+      description: "Scope: alerts:read. Secrets are never returned; `has_secret` says whether one is set."
+      responses:
+        "200": { description: Channels, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AlertChannel" } } } } } } }
+    post:
+      tags: [Alerts]
+      summary: Create an alert channel
+      description: "Scope: alerts:write."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AlertChannelRequest" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/AlertChannel" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /alerts/channels/{id}:
+    patch:
+      tags: [Alerts]
+      summary: Update an alert channel
+      description: "Scope: alerts:write. Omit `secret` to keep the stored one; send an empty string to clear it."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AlertChannelRequest" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AlertChannel" } } } }
+    delete:
+      tags: [Alerts]
+      summary: Delete an alert channel (it is removed from every rule)
+      description: "Scope: alerts:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+
+  /alerts/channels/{id}/test:
+    post:
+      tags: [Alerts]
+      summary: Send an `alert.test` message through the channel now
+      description: "Scope: alerts:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: Result
+          content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, response_code: { type: integer }, error: { type: string } } } } }
+
+  /alerts/rules:
+    get:
+      tags: [Alerts]
+      summary: List alert rules
+      description: "Scope: alerts:read."
+      responses:
+        "200": { description: Rules, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AlertRule" } } } } } } }
+    post:
+      tags: [Alerts]
+      summary: Create an alert rule
+      description: "Scope: alerts:write."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AlertRule" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/AlertRule" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /alerts/rules/{id}:
+    patch:
+      tags: [Alerts]
+      summary: Update an alert rule
+      description: "Scope: alerts:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AlertRule" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/AlertRule" } } } }
+    delete:
+      tags: [Alerts]
+      summary: Delete an alert rule
+      description: "Scope: alerts:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+
+  /alerts/deliveries:
+    get:
+      tags: [Alerts]
+      summary: Delivery log
+      description: |
+        Scope: alerts:read. Each matching event is queued once per channel and retried with backoff
+        (5 s doubling, capped at 1 h). After 10 attempts, or a permanent 4xx, it is `dead`.
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [pending, sent, failed, dead] } }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/Cursor" }
+      responses:
+        "200": { description: Deliveries, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/AlertDelivery" } }, next_cursor: { type: string } } } } } }
+
+  /alerts/deliveries/{id}/resend:
+    post:
+      tags: [Alerts]
+      summary: Queue a delivery again
+      description: "Scope: alerts:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "202": { description: Queued }
+
+  /embeds:
+    get:
+      tags: [Embed players]
+      summary: List embeddable players
+      description: "Scope: outputs:read. Each player carries `url` and ready-to-paste `iframe_html`."
+      responses:
+        "200": { description: Players, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/EmbedPlayer" } } } } } } }
+    post:
+      tags: [Embed players]
+      summary: Create an embeddable player for a WHEP, LL-HLS or HLS output
+      description: "Scope: outputs:write."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/EmbedPlayer" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/EmbedPlayer" } } } }
+        "422": { $ref: "#/components/responses/Problem" }
+
+  /embeds/{id}:
+    patch:
+      tags: [Embed players]
+      summary: Update a player
+      description: "Scope: outputs:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/EmbedPlayer" } } } }
+      responses:
+        "200": { description: Updated, content: { application/json: { schema: { $ref: "#/components/schemas/EmbedPlayer" } } } }
+    delete:
+      tags: [Embed players]
+      summary: Delete a player
+      description: "Scope: outputs:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Deleted }
+
+  /embeds/{id}/link:
+    post:
+      tags: [Embed players]
+      summary: Signed player link (for players with `require_token`)
+      description: "Scope: outputs:write."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { ttl_s: { type: integer, default: 86400 } } } } } }
+      responses:
+        "200": { description: Link, content: { application/json: { schema: { type: object, properties: { url: { type: string }, iframe_html: { type: string }, expires_at: { type: integer } } } } } }
+
+  /public/embeds/{id}:
+    get:
+      tags: [Embed players]
+      summary: Player configuration read by the embed page
+      description: No authentication, except `?token=` from `/embeds/{id}/link` when the player requires one.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/ID" }, { name: token, in: query, schema: { type: string } }]
+      responses:
+        "200":
+          description: Config
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  tech: { type: string, enum: [whep, llhls, hls] }
+                  src: { type: string }
+                  branding: { $ref: "#/components/schemas/EmbedBranding" }
+                  autoplay: { type: boolean }
+                  muted: { type: boolean }
+        "401": { description: Token required or invalid }
+
+  /embed/{id}:
+    servers: [{ url: / }]
+    get:
+      tags: [Embed players]
+      summary: The player page, for an <iframe>
+      description: Sent with `Content-Security-Policy frame-ancestors` built from the player's allowed sites.
+      security: []
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }, { name: token, in: query, schema: { type: string } }]
+      responses:
+        "200": { description: HTML page }
+
+  /dl:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Download through a signed link
+      description: |
+        For plain links (no Authorization header). Get one by adding `?link=1` to
+        `GET /clips/{id}/download` or `GET /recordings/{id}/files/{file}/download`; it is valid for 10 minutes.
+      security: []
+      parameters: [{ name: p, in: query, required: true, schema: { type: string } }, { name: t, in: query, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: File }
+        "403": { description: Invalid or expired link }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: An API key (enc_live_…) or a dashboard access token.
+
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+    Cursor: { name: cursor, in: query, schema: { type: string } }
+
+  responses:
+    Problem:
+      description: Error (RFC 9457)
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Session:
+      description: Session started. The refresh token is set as the `enc_refresh` HttpOnly cookie.
+      headers:
+        Set-Cookie: { schema: { type: string } }
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              access_token: { type: string }
+              token_type: { type: string, example: Bearer }
+              expires_in: { type: integer, example: 900 }
+              expires_at: { type: string, format: date-time }
+              user: { $ref: "#/components/schemas/User" }
+              scopes: { type: array, items: { type: string } }
+
+  schemas:
+    MediaItem:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [video, audio] }
+        status: { type: string, enum: [processing, ready, failed] }
+        error: { type: string }
+        progress: { type: number, description: "0–1 while processing" }
+        original_name: { type: string }
+        original_bytes: { type: integer }
+        level: { type: string, enum: [original, normalize, background] }
+        bytes: { type: integer, description: Size of the prepared file }
+        duration_ms: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+        video_codec: { type: string }
+        audio_codec: { type: string }
+        video_converted: { type: boolean, description: The video had to be encoded once on upload }
+        audio_converted: { type: boolean }
+        file_url: { type: string, description: Signed link to the prepared file (12 h) }
+        thumb_url: { type: string }
+        used_by: { type: array, items: { type: object, properties: { input_id: { type: string }, name: { type: string } } } }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    MediaOptions:
+      type: object
+      description: A file input's playlist and playback settings.
+      required: [items]
+      properties:
+        items: { type: array, items: { type: string }, minItems: 1, maxItems: 500, description: Media item ids in play order }
+        start: { type: string, enum: [restart, resume, live], default: restart, description: "restart: from the top whenever it starts (e.g. when failover switches to it); resume: where it stopped; live: where the clock says, as if always playing" }
+        at_end: { type: string, enum: [loop, stop], default: loop, description: "stop: goes off air after the last file" }
+        shuffle: { type: boolean, default: false }
+    PlayStatus:
+      type: object
+      properties:
+        state: { type: string, enum: [playing, finished, waiting, stopped] }
+        index: { type: integer }
+        count: { type: integer }
+        media_id: { type: string }
+        name: { type: string }
+        position_ms: { type: integer }
+        duration_ms: { type: integer }
+        error: { type: string }
+    Timelapse:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        route_id: { type: string }
+        name: { type: string }
+        enabled: { type: boolean, default: true }
+        interval_s: { type: integer, minimum: 1, maximum: 86400, default: 60 }
+        format: { type: string, enum: [jpeg, png, webp], default: jpeg }
+        quality: { type: integer, minimum: 1, maximum: 100, default: 85, description: JPEG and WebP }
+        width: { type: integer, default: 0, description: "0 = source width; height keeps the aspect ratio" }
+        start_at: { type: integer, description: Capture window start (unix ms) }
+        end_at: { type: integer, description: Capture window end (unix ms) }
+        day_start: { type: string, example: "06:00", description: Daily hours in timezone (overnight ranges allowed) }
+        day_end: { type: string, example: "20:00" }
+        timezone: { type: string, default: UTC }
+        keep_days: { type: integer, default: 0, description: "Delete older frames hourly; 0 = keep" }
+        status: { type: object, readOnly: true, properties: { state: { type: string, enum: [capturing, waiting, scheduled, disabled, error] }, error: { type: string }, last_capture_at: { type: integer }, next_capture_at: { type: integer }, effective_interval_s: { type: integer } } }
+        frames: { type: object, readOnly: true, properties: { count: { type: integer }, bytes: { type: integer }, first_at: { type: integer }, last_at: { type: integer } } }
+    TimelapseFrame:
+      type: object
+      properties: { id: { type: integer }, captured_at: { type: integer }, bytes: { type: integer }, width: { type: integer }, height: { type: integer } }
+    TimelapseExportRequest:
+      type: object
+      properties:
+        from: { type: integer, description: "unix ms; omit for the first frame" }
+        to: { type: integer }
+        format: { type: string, enum: [mp4, webm, gif, zip], default: mp4 }
+        fps: { type: number, default: 30, maximum: 120 }
+        duration_s: { type: number, description: Fit the video to this length instead of setting fps }
+        step: { type: integer, default: 1 }
+        width: { type: integer, description: "0 = frame width (GIF: up to 640)" }
+        quality: { type: string, enum: [high, medium, small], default: high }
+        deflicker: { type: boolean, default: false }
+        destination: { type: string, enum: [local, s3, both], default: local }
+        storage_id: { type: string }
+    TimelapseExport:
+      type: object
+      properties:
+        id: { type: string }
+        timelapse_id: { type: string }
+        settings: { $ref: "#/components/schemas/TimelapseExportRequest" }
+        status: { type: string, enum: [pending, processing, ready, failed] }
+        progress: { type: number }
+        frames: { type: integer }
+        duration_s: { type: number }
+        has_local: { type: boolean }
+        object_key: { type: string }
+        bytes: { type: integer }
+        error: { type: string }
+    Problem:
+      type: object
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        request_id: { type: string }
+
+    Role:
+      type: string
+      enum: [owner, admin, operator, viewer]
+
+    User:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        disabled: { type: boolean }
+        last_login_at: { type: [integer, "null"], description: unix ms }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    UserList:
+      type: object
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/User" } }
+
+    APIKey:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        environment: { type: string, enum: [live, test] }
+        prefix: { type: string, description: "The visible part: enc_<env>_<prefix>_…" }
+        scopes: { type: array, items: { type: string } }
+        allowed_cidrs: { type: array, items: { type: string } }
+        created_by: { type: [string, "null"] }
+        expires_at: { type: [integer, "null"] }
+        last_used_at: { type: [integer, "null"] }
+        last_used_ip: { type: [string, "null"] }
+        revoked_at: { type: [integer, "null"] }
+        created_at: { type: integer }
+
+    StorageTargetInput:
+      type: object
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [local, s3] }
+        endpoint: { type: string, example: "https://s3.us-east-1.amazonaws.com" }
+        region: { type: string }
+        bucket: { type: string }
+        path_prefix: { type: string, description: "Folder inside the bucket, or under /data/storage for local" }
+        force_path_style: { type: boolean, description: "true for most self-hosted S3 servers (SeaweedFS, Garage, Ceph)" }
+        access_key: { type: string, writeOnly: true }
+        secret_key: { type: string, writeOnly: true }
+        public_base_url: { type: string, description: "Public/CDN URL for objects; otherwise presigned URLs are used" }
+        is_default: { type: boolean }
+
+    StorageTarget:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [local, s3] }
+        endpoint: { type: string }
+        region: { type: string }
+        bucket: { type: string }
+        path_prefix: { type: string }
+        force_path_style: { type: boolean }
+        access_key_hint: { type: string, example: "…X7Q2" }
+        has_secret_key: { type: boolean }
+        public_base_url: { type: string }
+        is_default: { type: boolean }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    Event:
+      type: object
+      properties:
+        id: { type: string }
+        type: { type: string, example: stream.failover_triggered, description: "See /alerts/event-types. `stream.bitrate_drop` fires when bitrate stays under 50% of its recent average for 10 s." }
+        severity: { type: string, enum: [info, warning, critical] }
+        entity_type: { type: string }
+        entity_id: { type: string }
+        payload: { type: object }
+        created_at: { type: integer }
+
+    AuditEntry:
+      type: object
+      properties:
+        id: { type: string }
+        actor_type: { type: string, enum: [user, api_key, system] }
+        actor_id: { type: string }
+        action: { type: string, example: api_key.create }
+        entity_type: { type: string }
+        entity_id: { type: string }
+        ip: { type: string }
+        diff: { type: object }
+        created_at: { type: integer }
+
+    TrackInfo:
+      type: object
+      properties:
+        index: { type: integer }
+        kind: { type: string, enum: [video, audio] }
+        codec: { type: string, enum: [h264, h265, aac, opus] }
+        width: { type: integer }
+        height: { type: integer }
+        sample_rate: { type: integer }
+        channels: { type: integer }
+        summary: { type: string, example: h264 1920x1080 }
+
+    InputStatus:
+      type: object
+      description: Live telemetry. Also pushed every second on the WebSocket topic `stream:<input-id>` (scope stats:read).
+      properties:
+        live: { type: boolean }
+        since: { type: integer, description: Unix milliseconds }
+        protocol: { type: string, description: How the current source connected }
+        remote: { type: string, description: Publisher address, or the pull URL without credentials }
+        tracks: { type: array, items: { $ref: "#/components/schemas/TrackInfo" } }
+        bitrate_kbps: { type: number }
+        fps: { type: number }
+        gop_ms: { type: integer }
+        b_frames: { type: boolean, description: "true if the source uses B-frames (WebRTC cannot play these without transcoding)" }
+        readers: { type: integer }
+        demand: { type: integer, description: Viewers and push outputs holding the input open }
+        pulling: { type: boolean }
+        error: { type: string }
+        error_at: { type: integer }
+        on_air: { type: string, enum: [primary, backup, slate], description: The source the program carries now }
+        failover: { $ref: "#/components/schemas/FailoverStatus" }
+        dvr: { $ref: "#/components/schemas/DVRStatus" }
+        playing: { $ref: "#/components/schemas/PlayStatus" }
+
+    IngestURL:
+      type: object
+      properties:
+        protocol: { type: string, enum: [rtmp, rtmps, srt, rtsp, whip] }
+        url: { type: string, example: "rtmp://media.example.com/live/sk_…" }
+        server: { type: string, description: "For encoders that split server and key (OBS: Server)" }
+        stream_key: { type: string }
+        note: { type: string }
+
+    PlaybackURL:
+      type: object
+      properties:
+        protocol: { type: string }
+        url: { type: string }
+        note: { type: string }
+
+    InputRequest:
+      type: object
+      properties:
+        name: { type: string, maxLength: 100 }
+        slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$", description: Defaults to a slug of the name }
+        mode: { type: string, enum: [push, pull, test, file], description: "file: plays files from the media library (media_options)" }
+        protocol: { type: string, enum: [rtmp, rtmps, srt, rtsp, rtsps, hls, llhls, whip], description: "push default rtmp; test and file inputs set their own" }
+        media_options: { $ref: "#/components/schemas/MediaOptions" }
+        source_url: { type: string, description: "pull: the source; test: test://<height>p<fps>[?mode=loop&tone=<hz>&label=<text>]" }
+        srt_mode: { type: string, enum: [caller, listener] }
+        srt_latency_ms: { type: integer, minimum: 0, maximum: 10000 }
+        test_options:
+          type: object
+          properties:
+            label: { type: string, maxLength: 48 }
+            tone_hz: { type: integer, minimum: 0, maximum: 20000, description: "0 = silence" }
+            mode: { type: string, enum: [live, loop], description: "loop: encode a 10 s clip once, then replay it with no encoding" }
+        enabled: { type: boolean, default: true }
+        on_demand: { type: boolean, default: false, description: "pull inputs: connect only while something is watching" }
+        on_demand_start_timeout_ms: { type: integer, default: 10000 }
+        on_demand_close_after_ms: { type: integer, default: 10000 }
+        backup_input_id: { type: string, description: Input to fail over to (relayed as-is) }
+        slate_id: { type: string, description: "Slate to fail over to, e.g. slate_builtin" }
+        failover_enabled: { type: boolean, default: true, description: "Off: no backup or slate, so the stream ends when the signal drops. The backup and slate choices are kept." }
+        failover_timeout_ms: { type: integer, default: 1500, description: No media for this long triggers failover }
+        restore_after_ms: { type: integer, default: 3000, description: The primary must be healthy this long before it returns }
+        dvr_enabled: { type: boolean, default: false }
+        dvr_window_s: { type: integer, default: 7200 }
+        record_enabled: { type: boolean, default: false, description: Record every live session }
+        record_format: { type: string, enum: [fmp4, mkv], default: fmp4 }
+        record_rotate: { type: string, enum: [session, hourly, size], default: session }
+        record_storage_id: { type: string, description: Upload finished recording files to this storage target }
+        record_delete_local: { type: boolean, default: false }
+        tags: { type: array, items: { type: string } }
+        ui_position: { type: object }
+
+    Input:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        mode: { type: string, enum: [push, pull, test, file] }
+        protocol: { type: string }
+        media_options: { $ref: "#/components/schemas/MediaOptions" }
+        source_url: { type: string, description: Redacted (no credentials) }
+        has_source_secret: { type: boolean }
+        srt_mode: { type: string }
+        srt_latency_ms: { type: integer }
+        stream_key_prefix: { type: string }
+        stream_key: { type: string, description: Only in the create and rotate-key responses }
+        test_options: { type: object }
+        enabled: { type: boolean }
+        on_demand: { type: boolean }
+        on_demand_start_timeout_ms: { type: integer }
+        on_demand_close_after_ms: { type: integer }
+        tags: { type: array, items: { type: string } }
+        ui_position: { type: object }
+        ingest: { type: array, items: { $ref: "#/components/schemas/IngestURL" } }
+        status: { $ref: "#/components/schemas/InputStatus" }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    RouteRequest:
+      type: object
+      properties:
+        input_id: { type: string, description: Required on create; cannot be changed }
+        name: { type: string, default: Passthrough }
+        profile_id: { type: string, description: "Transcode profile. Empty = passthrough (video never encoded)" }
+        audio_map: { $ref: "#/components/schemas/AudioMap" }
+        audio_input_id: { type: string, description: "Take the audio from this input instead (or as well): music under a silent camera. Copied, never encoded; gaps are filled with silence. Empty clears." }
+        audio_mode: { type: string, enum: [replace, add], default: replace, description: "add keeps this input's audio as the first track (outputs that carry one track, like RTMP and HLS, keep only that)" }
+        enabled: { type: boolean, default: true }
+        ui_position: { type: object }
+
+    Route:
+      type: object
+      properties:
+        id: { type: string }
+        input_id: { type: string }
+        name: { type: string }
+        profile_id: { type: string }
+        mode: { type: string, enum: [copy, audio, transcode], description: "copy: nothing processed; audio: audio processed, video copied; transcode: video encoded" }
+        audio_map: { $ref: "#/components/schemas/AudioMap" }
+        audio_input_id: { type: string }
+        audio_mode: { type: string, enum: [replace, add] }
+        enabled: { type: boolean }
+        ui_position: { type: object }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    Plan:
+      type: object
+      description: The compatibility planner's decision (ARCHITECTURE §3.0). Video is never encoded automatically.
+      properties:
+        tracks: { type: array, items: { type: integer }, description: Input track indexes carried }
+        mode: { type: string, enum: [copy, audio, transcode] }
+        audio_convert: { type: string, description: Audio codec this output converts to (video copied) }
+        processors: { type: array, items: { type: string }, description: Shared ffmpeg processes this output reads through }
+        notes: { type: array, items: { type: string } }
+        incompatible: { type: string }
+        suggest: { type: string }
+
+    OutputStatus:
+      type: object
+      properties:
+        state: { type: string, enum: [disabled, ready, idle, waiting, connecting, live, retrying, incompatible, error] }
+        error: { type: string }
+        since: { type: integer }
+        attempts: { type: integer }
+        viewers: { type: integer }
+        plan: { $ref: "#/components/schemas/Plan" }
+
+    OutputRequest:
+      type: object
+      properties:
+        route_id: { type: string, description: Required on create; cannot be changed }
+        name: { type: string, maxLength: 100 }
+        rendition: { type: string, description: "With a ladder profile on the route: the rung to carry (e.g. 720p)" }
+        mode: { type: string, enum: [push, pull] }
+        protocol: { type: string, enum: [rtmp, rtmps, srt, rtsp, rtsps, hls, llhls, whep] }
+        url: { type: string, description: "push: destination without the key, e.g. rtmps://a.rtmps.youtube.com/live2" }
+        stream_key: { type: string, writeOnly: true }
+        srt_mode: { type: string, enum: [caller] }
+        srt_passphrase: { type: string, writeOnly: true }
+        access: { type: string, enum: [public, token], default: token, description: pull outputs }
+        enabled: { type: boolean, default: true }
+        reconnect_max_s: { type: integer, minimum: 1, maximum: 3600, default: 30 }
+        ui_position: { type: object }
+
+    Output:
+      type: object
+      properties:
+        id: { type: string }
+        route_id: { type: string }
+        name: { type: string }
+        mode: { type: string, enum: [push, pull] }
+        protocol: { type: string }
+        url: { type: string }
+        has_stream_key: { type: boolean }
+        has_srt_passphrase: { type: boolean }
+        srt_mode: { type: string }
+        access: { type: string, enum: [public, token] }
+        enabled: { type: boolean }
+        reconnect_max_s: { type: integer }
+        ui_position: { type: object }
+        playback: { type: array, items: { $ref: "#/components/schemas/PlaybackURL" } }
+        status: { $ref: "#/components/schemas/OutputStatus" }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    FailoverStatus:
+      type: object
+      properties:
+        armed: { type: boolean, description: Failover becomes armed once the primary has been live }
+        on_air: { type: string, enum: [primary, backup, slate, none] }
+        manual: { type: string, enum: [slate, backup] }
+        reason: { type: string }
+        since: { type: integer }
+        slate: { type: string, description: "ready, preparing, waiting for the primary's format, or an error" }
+
+    DVRStatus:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        running: { type: boolean }
+        window_s: { type: integer }
+        segments: { type: integer }
+        oldest_at: { type: integer }
+        newest_at: { type: integer }
+        bytes: { type: integer }
+        recordings: { type: array, items: { type: string } }
+        error: { type: string }
+
+    Rendition:
+      type: object
+      properties:
+        name: { type: string, example: 720p }
+        video_codec: { type: string, enum: [copy, h264, h265], default: h264 }
+        width: { type: integer }
+        height: { type: integer }
+        scale_mode: { type: string, enum: [fit, fill, stretch], default: fit }
+        fps: { type: string, example: "30000/1001", description: Empty keeps the source rate }
+        fps_mode: { type: string, enum: [drop_dup, interpolate], default: drop_dup }
+        rate_control: { type: string, enum: [cbr, vbr, crf], default: cbr }
+        bitrate: { type: integer }
+        max_bitrate: { type: integer }
+        gop_seconds: { type: number, default: 2 }
+        b_frames: { type: integer, default: 0, description: Keep 0 for WebRTC outputs }
+        preset: { type: string, example: veryfast }
+        h264_profile: { type: string, enum: [baseline, main, high] }
+
+    Profile:
+      type: object
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string }
+        hw_accel: { type: string, enum: [auto, none, nvenc, qsv, vaapi], default: auto }
+        audio_codec: { type: string, enum: [copy, aac, opus, mp3, ac3] }
+        audio_bitrate: { type: integer }
+        audio_rate: { type: integer }
+        loudnorm: { type: boolean }
+        extra: { type: object, description: "Allowed: crf (0–51)" }
+        renditions: { type: array, items: { $ref: "#/components/schemas/Rendition" } }
+
+    AudioMap:
+      type: object
+      description: |
+        Route audio routing. `src_track` counts the input's audio tracks (0 = first); `src_ch` counts channels in it.
+        Picking or reordering whole tracks needs no processing; splitting, merging, gain or down-mixing converts audio
+        only (video stays copied).
+      properties:
+        tracks:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              codec: { type: string, enum: [copy, aac, opus, mp3, ac3] }
+              bitrate: { type: integer }
+              sample_rate: { type: integer }
+              layout: { type: string, example: stereo }
+              channels:
+                type: array
+                items: { type: object, properties: { src_track: { type: integer }, src_ch: { type: integer }, gain_db: { type: number } } }
+      example: { tracks: [ { name: Program, codec: aac, channels: [ { src_track: 0, src_ch: 0 }, { src_track: 0, src_ch: 1 } ] }, { name: Commentary, codec: aac, channels: [ { src_track: 0, src_ch: 2 }, { src_track: 0, src_ch: 3 } ] } ] }
+
+    Slate:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [image, video] }
+        audio: { type: string, enum: [silence, tone] }
+        duration_ms: { type: integer }
+        is_builtin: { type: boolean }
+        conformed: { type: array, items: { type: string }, description: Formats already prepared }
+
+    Clip:
+      type: object
+      properties:
+        id: { type: string }
+        input_id: { type: string }
+        seconds: { type: integer }
+        end_offset: { type: integer }
+        precise: { type: boolean }
+        destination: { type: string, enum: [local, s3, both] }
+        status: { type: string, enum: [pending, processing, ready, failed] }
+        range_start_at: { type: integer, description: Actual start after keyframe snapping (unix ms) }
+        range_end_at: { type: integer }
+        has_local: { type: boolean }
+        storage_id: { type: string }
+        object_key: { type: string }
+        bytes: { type: integer }
+        error: { type: string }
+        created_at: { type: integer }
+        completed_at: { type: integer }
+
+    Recording:
+      type: object
+      properties:
+        id: { type: string }
+        input_id: { type: string }
+        trigger: { type: string, enum: [continuous, api, manual, schedule] }
+        status: { type: string, enum: [recording, finalizing, complete, failed] }
+        format: { type: string, enum: [fmp4, mkv] }
+        started_at: { type: integer }
+        ended_at: { type: integer }
+        duration_ms: { type: integer }
+        bytes: { type: integer }
+        error: { type: string }
+        files:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              seq: { type: integer }
+              has_local: { type: boolean }
+              storage_id: { type: string }
+              object_key: { type: string }
+              start_at: { type: integer }
+              duration_ms: { type: integer }
+              bytes: { type: integer }
+
+    AlertChannelRequest:
+      type: object
+      required: [name, kind, config]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [webhook, discord, slack, telegram, email] }
+        enabled: { type: boolean, default: true }
+        config:
+          type: object
+          description: |
+            webhook / discord / slack: `{url}` · telegram: `{chat_id}` ·
+            email: `{host, port, username, from, to: [..]}` (port 465 = implicit TLS, otherwise STARTTLS is required)
+        secret:
+          type: string
+          writeOnly: true
+          description: webhook signing secret, Telegram bot token, or SMTP password. Stored encrypted.
+
+    AlertChannel:
+      allOf:
+        - { $ref: "#/components/schemas/AlertChannelRequest" }
+        - type: object
+          properties:
+            id: { type: string }
+            has_secret: { type: boolean }
+            created_at: { type: integer }
+            updated_at: { type: integer }
+
+    AlertRule:
+      type: object
+      required: [name, event_types, channel_ids]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string }
+        event_types: { type: array, items: { type: string }, example: [stream.stopped, "destination.*"] }
+        channel_ids: { type: array, items: { type: string } }
+        filter:
+          type: object
+          properties:
+            min_severity: { type: string, enum: [info, warning, error, critical] }
+            input_ids: { type: array, items: { type: string }, description: Empty = all inputs }
+        cooldown_s: { type: integer, minimum: 0, maximum: 86400, default: 300, description: Per rule, event type and stream }
+        enabled: { type: boolean, default: true }
+
+    AlertDelivery:
+      type: object
+      properties:
+        id: { type: string }
+        event_id: { type: string }
+        event_type: { type: string }
+        rule_id: { type: string }
+        channel_id: { type: string }
+        channel_name: { type: string }
+        status: { type: string, enum: [pending, sent, failed, dead] }
+        attempts: { type: integer }
+        next_attempt_at: { type: integer }
+        response_code: { type: integer }
+        error: { type: string }
+        created_at: { type: integer }
+
+    EmbedBranding:
+      type: object
+      properties:
+        title: { type: string }
+        accent: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
+        logo_url: { type: string, description: https only }
+        logo_position: { type: string, enum: [top-left, top-right, bottom-left, bottom-right] }
+        poster_url: { type: string, description: https only; shown while offline }
+        show_live_badge: { type: boolean }
+
+    EmbedPlayer:
+      type: object
+      required: [name, output_id]
+      properties:
+        id: { type: string, readOnly: true }
+        name: { type: string }
+        output_id: { type: string }
+        tech: { type: string, readOnly: true, enum: [whep, llhls, hls] }
+        branding: { $ref: "#/components/schemas/EmbedBranding" }
+        allowed_origins: { type: array, items: { type: string }, description: "Empty = any site may frame it" }
+        require_token: { type: boolean }
+        autoplay: { type: boolean }
+        muted: { type: boolean }
+        url: { type: string, readOnly: true }
+        iframe_html: { type: string, readOnly: true }

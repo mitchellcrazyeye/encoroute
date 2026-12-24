@@ -1,0 +1,114 @@
+# Encoroute by Signal Media
+#
+#   cd deploy
+#   cp .env.example .env            # then edit it
+#   docker compose up -d --build    # production: Caddy + Encoroute
+#   docker compose --profile dev up -d --build   # + local S3 (SeaweedFS) for testing
+#
+# GPU encoding:  add  -f docker-compose.yml -f docker-compose.nvidia.yml  (or .vaapi.yml)
+
+name: encoroute
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      ENCOROUTE_DOMAIN: ${ENCOROUTE_DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data # certificates live here; Encoroute reads them for RTMPS/RTSPS
+      - caddy-config:/config
+    depends_on:
+      encoroute:
+        condition: service_started
+
+  encoroute:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        VERSION: ${ENCOROUTE_VERSION:-dev}
+    image: encoroute:${ENCOROUTE_VERSION:-dev}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ENCOROUTE_TLS_CERT_DIR: /caddy/caddy/certificates
+      ENCOROUTE_PUBLIC_URL: ${ENCOROUTE_PUBLIC_URL:-https://${ENCOROUTE_DOMAIN:-localhost}}
+      # With the dev profile, credentials default to the local S3 server's account below.
+      ENCOROUTE_S3_ACCESS_KEY: ${ENCOROUTE_S3_ACCESS_KEY:-${S3_DEV_ACCESS_KEY:-encoroute}}
+      ENCOROUTE_S3_SECRET_KEY: ${ENCOROUTE_S3_SECRET_KEY:-${S3_DEV_SECRET_KEY:-encoroute-dev-secret}}
+    ports:
+      # HTTP (8080) is reached only through Caddy. Media ports are used from Step 3 on.
+      - "1935:1935"         # RTMP
+      - "1936:1936"         # RTMPS
+      - "8554:8554"         # RTSP
+      - "8322:8322"         # RTSPS
+      - "8890:8890/udp"     # SRT
+      - "8189:8189/udp"     # WebRTC (ICE, single port)
+      - "8189:8189/tcp"     # WebRTC (ICE-TCP fallback)
+    volumes:
+      - encoroute-data:/data # DB, DVR ring, recordings, clips: one filesystem (recordings hard-link DVR segments)
+      - caddy-data:/caddy:ro
+    # Runs as root so it can read Caddy's 0600 certificate files, but with every Linux capability
+    # dropped, no privilege escalation and a read-only root filesystem.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+
+  # --- dev profile: local S3 (SeaweedFS) -------------------------------------
+  # MinIO no longer publishes container images, so local S3 testing uses SeaweedFS
+  # (Apache-2.0). Any S3-compatible server works; override S3DEV_IMAGE to swap it.
+  s3dev:
+    profiles: [dev]
+    image: ${S3DEV_IMAGE:-chrislusf/seaweedfs:latest}
+    restart: unless-stopped
+    environment:
+      S3_DEV_ACCESS_KEY: ${S3_DEV_ACCESS_KEY:-encoroute}
+      S3_DEV_SECRET_KEY: ${S3_DEV_SECRET_KEY:-encoroute-dev-secret}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        printf '{"identities":[{"name":"encoroute","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' "$$S3_DEV_ACCESS_KEY" "$$S3_DEV_SECRET_KEY" > /tmp/s3.json
+        exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json
+    ports:
+      - "127.0.0.1:8333:8333" # S3 API (host-only)
+    volumes:
+      - s3dev-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || wget -q -S -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  s3dev-init:
+    profiles: [dev]
+    image: ${AWSCLI_IMAGE:-amazon/aws-cli:latest}
+    depends_on:
+      s3dev:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_DEV_ACCESS_KEY:-encoroute}
+      AWS_SECRET_ACCESS_KEY: ${S3_DEV_SECRET_KEY:-encoroute-dev-secret}
+      AWS_DEFAULT_REGION: ${ENCOROUTE_S3_REGION:-us-east-1}
+      BUCKET: ${ENCOROUTE_S3_BUCKET:-encoroute}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        aws --endpoint-url http://s3dev:8333 s3api head-bucket --bucket "$$BUCKET" 2>/dev/null ||
+        aws --endpoint-url http://s3dev:8333 s3 mb "s3://$$BUCKET"
+        echo "bucket ready: $$BUCKET"
+    restart: "no"
+
+volumes:
+  encoroute-data:
+  caddy-data:
+  caddy-config:
+  s3dev-data:
