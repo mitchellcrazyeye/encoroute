@@ -12,6 +12,8 @@ so a small server can run a whole broadcast.
 
 </div>
 
+![The signal matrix: five inputs, three routes, and outputs to YouTube, a website player, SRT and a timelapse, with music from a playlist mixed under the main show. Every route is COPY and no video encoders are running.](docs/screenshots/matrix.jpg)
+
 ---
 
 ## Why Encoroute
@@ -50,6 +52,8 @@ connected nodes you can drag around.
 - Click any node to open its panel: a live preview, stats, settings and controls.
 - Links light up when signal is flowing. Dashed purple links show audio borrowed from another input.
 - Everything updates live over WebSocket. There's nothing to refresh.
+
+![An input's panel: live bitrate, frame rate and keyframe interval, a bitrate graph, the End stream button, and the playlist that's playing](docs/screenshots/input-panel.jpg)
 
 ### 📡 Every common protocol, in and out
 
@@ -97,6 +101,11 @@ Upload video and audio files and play them as an input, just like a camera.
   evened out or turned down to a background music level. Playback never encodes.
 - Drag-and-drop uploads up to 4 GB, with thumbnails, previews and downloads.
 
+| | |
+|---|---|
+| ![The media library: each file shows its format, length and whether it was copied or converted on upload](docs/screenshots/media-library.jpg) | ![A route taking its sound from the Music bed input, replacing the camera's audio, with no encoding](docs/screenshots/route-audio.jpg) |
+| **The media library.** Each file says whether it was copied or converted once on upload. | **Music under a camera.** The route takes its sound from a playlist input, copied with no encoding. |
+
 ### ⏪ DVR, clips and recordings
 
 - **Rolling DVR.** Scrub back through the last hours of any input right in the dashboard.
@@ -105,6 +114,8 @@ Upload video and audio files and play them as an input, just like a camera.
 - **Recordings** to MP4 or MKV, built from the DVR buffer, so nothing is written to disk twice.
 - **Automatic upload** to AWS S3, Backblaze B2, Cloudflare R2 or MinIO, retried until it succeeds,
   with the local copy kept or removed afterwards.
+
+![The DVR browser: scrub back through the buffer, mark a range, and clip the last 15, 30 or 60 seconds](docs/screenshots/dvr.jpg)
 
 ### ⏱️ Timelapses
 
@@ -117,6 +128,8 @@ Add a timelapse to any route like an output.
   storage.
 - Each capture decodes a single keyframe, and nothing runs between captures, so it barely touches
   the CPU.
+
+![A timelapse panel: the latest frame with a scrubber, capture status, and export options for MP4, WebM, GIF or images](docs/screenshots/timelapse.jpg)
 
 ### 🎚️ Audio routing
 
