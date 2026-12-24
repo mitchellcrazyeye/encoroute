@@ -56,8 +56,19 @@ export class Player {
       this.video.srcObject = stream;
       this.video.play().catch(() => {});
     };
+    let connected = false;
+    // WebRTC media needs UDP (or ICE-TCP) to reach the server. Where a network blocks it, the
+    // session never connects: fall back to LL-HLS, which goes over HTTPS like the page.
+    const toHLS = () => {
+      if (this.closed || this.pc !== pc || connected || !this.hlsUrl) return false;
+      this.teardown();
+      this.whep = undefined;
+      void this.startHLS("WebRTC couldn't connect from this network, so this is LL-HLS");
+      return true;
+    };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") this.onState({ tech: "whep", status: "playing" });
+      if (pc.connectionState === "connected") { connected = true; this.onState({ tech: "whep", status: "playing" }); }
+      if (pc.connectionState === "failed" && toHLS()) return;
       if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
         this.onState({ tech: "whep", status: "offline", message: "Connection lost, retrying" });
         this.later(2000);
@@ -75,6 +86,7 @@ export class Player {
       if (res.status === 201) {
         this.resource = res.headers.get("Location") ?? undefined;
         await pc.setRemoteDescription({ type: "answer", sdp: await res.text() });
+        setTimeout(toHLS, 8000);
         return;
       }
       const msg = (await res.text()).trim();
