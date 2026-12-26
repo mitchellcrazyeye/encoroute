@@ -78,7 +78,7 @@ export default function Embeds() {
         actions={write && <button className="btn btn-primary" onClick={() => setDlg({})}><Plus size={14} /> Player</button>} />
       <ErrorNote error={embeds.error} />
       {embeds.data?.length ? (
-        <div className="p-6 grid grid-cols-[repeat(auto-fill,minmax(420px,1fr))] gap-4">
+        <div className="p-4 md:p-6 grid grid-cols-[repeat(auto-fill,minmax(min(100%,420px),1fr))] gap-4">
           {embeds.data.map((e) => (
             <div key={e.id} className="card overflow-hidden">
               {!e.require_token ? <iframe src={e.url} className="w-full aspect-video bg-black" allow="autoplay; fullscreen" title={e.name} /> :

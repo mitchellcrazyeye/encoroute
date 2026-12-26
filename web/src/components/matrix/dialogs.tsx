@@ -43,7 +43,7 @@ export function AddInputDialog({ onClose, onCreated }: { onClose: () => void; on
           <div key={u.protocol + u.url} className="space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-ink-2">{u.protocol}</div>
             {u.server ? (
-              <div className="grid grid-cols-2 gap-2"><CopyField label="Server" value={u.server} /><CopyField label="Stream key" value={u.stream_key ?? ""} secret /></div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2"><CopyField label="Server" value={u.server} /><CopyField label="Stream key" value={u.stream_key ?? ""} secret /></div>
             ) : <CopyField value={u.url} secret={u.url.includes(created.stream_key ?? "\u0000")} />}
             {u.note && <div className="text-[11px] text-ink-3">{u.note}</div>}
           </div>
@@ -54,7 +54,7 @@ export function AddInputDialog({ onClose, onCreated }: { onClose: () => void; on
     <Modal title="Add input" onClose={onClose} wide={f.mode === "file"}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy || !f.name || (f.mode === "file" && !media.items.length)} onClick={submit}>Create</button></>}>
       <Field label="Name"><input className="input" autoFocus value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder={f.mode === "file" ? "Music" : "Studio A"} /></Field>
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         {([["push", "Push", "Encoder sends to Encoroute: RTMP, SRT, RTSP, WHIP"], ["pull", "Pull", "Encoroute fetches a URL: RTMP, SRT, RTSP, HLS"], ["file", "Media files", "Plays uploaded video or audio: music, loops, playlists"], ["test", "Test pattern", "Bars, timecode and 1 kHz tone"]] as const).map(([m, l, h]) => (
           <button key={m} type="button" onClick={() => setF({ ...f, mode: m })}
             className={`text-left rounded-md border p-2.5 ${f.mode === m ? "border-accent bg-accent/8" : "border-line-2 hover:border-[#3a4457]"}`}>

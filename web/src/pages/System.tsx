@@ -16,12 +16,12 @@ export default function System() {
   return (
     <div>
       <PageHeader title="System" sub={i ? `Encoroute ${i.version} · up ${duration(i.uptime_s * 1000)}` : undefined} />
-      <div className="p-6 grid grid-cols-4 gap-3">
+      <div className="p-4 md:p-6 grid grid-cols-2 md:grid-cols-4 gap-3">
         {i && [["CPUs", i.cpus], ["Memory (heap)", bytes(i.heap_bytes)], ["Goroutines", i.goroutines], ["Dashboard connections", i.ws_clients]].map(([l, v]) => (
           <div key={String(l)} className="card p-3"><div className="label">{l}</div><div className="text-lg mono">{String(v)}</div></div>
         ))}
       </div>
-      <h2 className="px-6 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2 flex items-center gap-2"><Cpu size={13} /> ffmpeg processes</h2>
+      <h2 className="px-4 md:px-6 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2 flex items-center gap-2"><Cpu size={13} /> ffmpeg processes</h2>
       {enc.data?.data.length ? (
         <table className="table">
           <thead><tr><th>Why</th><th>Kind</th><th>State</th><th>Speed</th><th>Consumers</th><th>Since</th></tr></thead>
@@ -38,8 +38,8 @@ export default function System() {
             ))}
           </tbody>
         </table>
-      ) : <div className="px-6 pb-4 text-ink-3 text-xs">Nothing is being processed. Every route is passthrough right now.</div>}
-      <div className="p-6 grid grid-cols-2 gap-4">
+      ) : <div className="px-4 md:px-6 pb-4 text-ink-3 text-xs">Nothing is being processed. Every route is passthrough right now.</div>}
+      <div className="p-4 md:p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="card p-4 space-y-2">
           <div className="font-semibold">Encoders</div>
           <div className="text-xs text-ink-3 mono truncate">{caps.data?.ffmpeg}</div>

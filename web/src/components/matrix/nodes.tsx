@@ -94,7 +94,7 @@ export const RouteNode = memo(function RouteNode({ data, selected }: NodeProps &
   );
 });
 
-const stateTone: Record<string, "live" | "warn" | "bad" | "idle" | "off"> = {
+export const stateTone: Record<string, "live" | "warn" | "bad" | "idle" | "off"> = {
   live: "live", ready: "idle", connecting: "warn", retrying: "bad", waiting: "idle", error: "bad", incompatible: "bad", disabled: "off", idle: "idle",
 };
 

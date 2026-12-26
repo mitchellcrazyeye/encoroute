@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider, useReactFlow,
   type Edge, type Node, type NodeChange, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { LayoutGrid, Network, Plus } from "lucide-react";
+import { LayoutGrid, List, Network, Plus, Waypoints } from "lucide-react";
+import { useIsMobile } from "../lib/mobile";
+import { MobileList } from "../components/matrix/MobileList";
 import { patch } from "../api/client";
 import type { Input, Route } from "../api/types";
 import { useAuth } from "../lib/auth";
 import { useLive } from "../lib/live";
-import { Empty, ErrorNote } from "../components/ui";
+import { Empty, ErrorNote, cx } from "../components/ui";
 import { GraphCtx, useGraph, type Graph } from "../components/matrix/data";
 import { nodeTypes } from "../components/matrix/nodes";
 import { AddInputDialog, AddOutputDialog, AddRouteDialog } from "../components/matrix/dialogs";
@@ -50,6 +52,10 @@ function Canvas({ graph, reload }: { graph: Graph; reload: () => void }) {
   const [dialog, setDialog] = useState<{ kind: "input" } | { kind: "route"; input: Input } | { kind: "output"; route: Route } | null>(null);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [auto, setAuto] = useState(false);
+  const mobile = useIsMobile();
+  const [mapOnPhone, setMapOnPhone] = useState(() => localStorage.getItem("matrix.phoneView") === "map");
+  const listView = mobile && !mapOnPhone;
+  const toggleView = () => { localStorage.setItem("matrix.phoneView", mapOnPhone ? "list" : "map"); setMapOnPhone(!mapOnPhone); };
 
   const saved = useMemo(() => {
     const m = new Map<string, { x: number; y: number }>();
@@ -135,17 +141,20 @@ function Canvas({ graph, reload }: { graph: Graph; reload: () => void }) {
   const pushBad = graph.outputs.filter((o) => o.status?.state === "retrying" || o.status?.state === "error").length;
 
   return (
-    <div className="absolute inset-0">
-      <div className="absolute top-3 left-4 right-4 z-10 flex items-center gap-2 pointer-events-none">
-        <div className="card pointer-events-auto flex items-center gap-4 px-3 h-9 text-xs">
-          <span className="font-semibold flex items-center gap-1.5"><Network size={14} className="text-accent" /> Signal matrix</span>
-          <span className="text-ink-3"><b className="text-live mono">{liveCount}</b>/{graph.inputs.length} inputs live</span>
-          <span className="text-ink-3"><b className="text-ink mono">{pushLive}</b> destinations live</span>
-          {pushBad > 0 && <span className="text-bad"><b className="mono">{pushBad}</b> failing</span>}
+    <div className={listView ? "relative min-h-full" : "absolute inset-0"}>
+      <div className={cx("z-10 flex items-center gap-2 pointer-events-none",
+        listView ? "sticky top-0 px-3 py-2.5 bg-bg/90 backdrop-blur border-b border-line" : "absolute top-3 left-3 right-3 md:left-4 md:right-4")}>
+        <div className="card pointer-events-auto flex items-center gap-3 md:gap-4 px-3 h-9 text-xs min-w-0">
+          <span className="font-semibold items-center gap-1.5 hidden md:flex"><Network size={14} className="text-accent" /> Signal matrix</span>
+          <span className="text-ink-3 whitespace-nowrap"><b className="text-live mono">{liveCount}</b>/{graph.inputs.length} <span className="hidden sm:inline">inputs </span>live</span>
+          <span className="text-ink-3 whitespace-nowrap"><b className="text-ink mono">{pushLive}</b> <span className="hidden sm:inline">destinations</span><span className="sm:hidden">out</span> live</span>
+          {pushBad > 0 && <span className="text-bad whitespace-nowrap"><b className="mono">{pushBad}</b> failing</span>}
         </div>
         <div className="flex-1" />
         <div className="pointer-events-auto flex gap-2">
-          <button className="btn" onClick={arrange} title="Re-arrange all nodes"><LayoutGrid size={14} /> Arrange</button>
+          {mobile && <button className="btn px-2.5" onClick={toggleView} title={listView ? "Show the node map" : "Show as a list"}>
+            {listView ? <Waypoints size={15} /> : <List size={15} />}</button>}
+          {!listView && <button className="btn" onClick={arrange} title="Re-arrange all nodes"><LayoutGrid size={14} /><span className="hidden md:inline"> Arrange</span></button>}
           {can("inputs:write") && <button className="btn btn-primary" onClick={() => setDialog({ kind: "input" })}><Plus size={14} /> Input</button>}
         </div>
       </div>
@@ -154,6 +163,9 @@ function Canvas({ graph, reload }: { graph: Graph; reload: () => void }) {
           action={can("inputs:write") && <button className="btn btn-primary" onClick={() => setDialog({ kind: "input" })}><Plus size={14} /> Add your first input</button>}>
           Add a push or pull input, or a test pattern, then route it to destinations and players.
         </Empty>
+      ) : listView ? (
+        <MobileList graph={graph} write={can("inputs:write")} onSelect={setSel}
+          onAddRoute={(i) => setDialog({ kind: "route", input: i })} onAddOutput={(r) => setDialog({ kind: "output", route: r })} />
       ) : (
         <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} onNodeDragStop={onDragStop}
           onNodeClick={(_, n) => setSel({ kind: n.type as "input", id: n.id })} onPaneClick={() => setSel(null)}
@@ -161,8 +173,8 @@ function Canvas({ graph, reload }: { graph: Graph; reload: () => void }) {
           proOptions={{ hideAttribution: true }} colorMode="dark">
           <Background variant={BackgroundVariant.Dots} gap={22} size={1} color="#1f2532" />
           <Controls showInteractive={false} position="bottom-left" />
-          <MiniMap pannable zoomable position="bottom-right" nodeColor={(n) => (n.type === "input" ? "#38bdf8" : n.type === "route" ? "#a78bfa" : n.type === "timelapse" ? "#fbbf24" : "#34d399")}
-            maskColor="#090b10cc" style={{ width: 160, height: 100 }} />
+          {!mobile && <MiniMap pannable zoomable position="bottom-right" nodeColor={(n) => (n.type === "input" ? "#38bdf8" : n.type === "route" ? "#a78bfa" : n.type === "timelapse" ? "#fbbf24" : "#34d399")}
+            maskColor="#090b10cc" style={{ width: 160, height: 100 }} />}
         </ReactFlow>
       )}
       {selInput && <InputPanel key={selInput.id} input={selInput} onClose={() => setSel(null)} />}
@@ -180,7 +192,7 @@ function Canvas({ graph, reload }: { graph: Graph; reload: () => void }) {
 
 export default function Matrix() {
   const g = useGraph();
-  if (!g.data) return g.error ? <div className="p-6"><ErrorNote error={g.error} /></div> : <div className="p-6 text-ink-3">Loading…</div>;
+  if (!g.data) return g.error ? <div className="p-4 md:p-6"><ErrorNote error={g.error} /></div> : <div className="p-4 md:p-6 text-ink-3">Loading…</div>;
   return (
     <GraphCtx.Provider value={{ graph: g.data, reload: g.reload }}>
       <ReactFlowProvider><Canvas graph={g.data} reload={g.reload} /></ReactFlowProvider>

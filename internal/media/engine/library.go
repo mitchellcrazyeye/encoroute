@@ -351,4 +351,3 @@ func (e *Engine) cleanMediaIncoming() {
 		_ = os.Remove(filepath.Join(e.MediaIncomingDir(), en.Name()))
 	}
 }
-

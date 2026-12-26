@@ -150,6 +150,7 @@ func New(d Deps) http.Handler {
 				r.With(s.requireScope("storage:write")).Delete("/{id}", s.deleteStorage)
 				r.With(s.requireScope("storage:write")).Post("/{id}/test", s.testStorage)
 			})
+			r.With(s.requireScope("storage:read")).Get("/storage/usage", s.storageUsage)
 
 			r.Route("/inputs", func(r chi.Router) {
 				r.With(s.requireScope("inputs:read")).Get("/", s.listInputs)
@@ -612,6 +613,9 @@ func (s *Server) spa() http.Handler {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			h.Set("Cache-Control", "no-cache")
+		}
+		if strings.HasSuffix(p, ".webmanifest") { // not in Go's built-in type table, and nosniff is set
+			h.Set("Content-Type", "application/manifest+json")
 		}
 		files.ServeHTTP(w, r)
 	})

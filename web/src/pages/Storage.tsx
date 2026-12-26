@@ -4,6 +4,7 @@ import { del, get, patch, post } from "../api/client";
 import type { List, StorageTarget } from "../api/types";
 import { useAuth } from "../lib/auth";
 import { Badge, Empty, ErrorNote, Field, Modal, PageHeader, Toggle, toast, toastError, useAsync } from "../components/ui";
+import { StorageUsagePanel } from "../components/StorageUsage";
 
 function StorageDialog({ t, onClose, onSaved }: { t?: StorageTarget; onClose: () => void; onSaved: () => void }) {
   const [f, setF] = useState({
@@ -58,8 +59,12 @@ export default function Storage() {
   };
   return (
     <div>
-      <PageHeader title="Storage" sub="Where clips and recordings are uploaded: AWS S3, Cloudflare R2, MinIO or local disk."
-        actions={write && <button className="btn btn-primary" onClick={() => setDlg({})}><Plus size={14} /> Target</button>} />
+      <PageHeader title="Storage" sub="How much is stored on this server and in each bucket, and where clips and recordings are uploaded." />
+      <StorageUsagePanel />
+      <div className="px-4 md:px-6 pt-2 pb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-ink-3">Upload targets</h2>
+        {write && <button className="btn btn-primary btn-sm" onClick={() => setDlg({})}><Plus size={14} /> Target</button>}
+      </div>
       <ErrorNote error={list.error} />
       {list.data?.length ? (
         <table className="table">

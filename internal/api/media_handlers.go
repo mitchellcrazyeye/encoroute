@@ -429,11 +429,11 @@ type routeRequest struct {
 	InputID      *string         `json:"input_id"`
 	AudioInputID *string         `json:"audio_input_id"` // "" clears
 	AudioMode    *string         `json:"audio_mode"`
-	Name       *string         `json:"name"`
-	ProfileID  *string         `json:"profile_id"`
-	AudioMap   json.RawMessage `json:"audio_map"`
-	Enabled    *bool           `json:"enabled"`
-	UIPosition json.RawMessage `json:"ui_position"`
+	Name         *string         `json:"name"`
+	ProfileID    *string         `json:"profile_id"`
+	AudioMap     json.RawMessage `json:"audio_map"`
+	Enabled      *bool           `json:"enabled"`
+	UIPosition   json.RawMessage `json:"ui_position"`
 }
 
 func (s *Server) applyRoute(ctx context.Context, rt *store.Route, req routeRequest, create bool) error {

@@ -61,9 +61,9 @@ function DVRPlayer({ input, storage }: { input: Input; storage: StorageTarget[] 
     } catch (e) { toastError(e); }
   };
 
-  if (err) return <div className="p-6"><ErrorNote error={err} /></div>;
+  if (err) return <div className="p-4 md:p-6"><ErrorNote error={err} /></div>;
   return (
-    <div className="p-6 grid grid-cols-[1fr_320px] gap-5 max-w-[1400px]">
+    <div className="p-4 md:p-6 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4 md:gap-5 max-w-[1400px]">
       <div className="space-y-3">
         <div className="relative bg-black rounded-lg overflow-hidden aspect-video">
           <video ref={video} controls muted playsInline className="w-full h-full" />
@@ -216,12 +216,12 @@ export default function Media() {
     <div>
       <PageHeader title="DVR, clips & recordings" sub="Scrub back through the rolling buffer, cut clips for social, and manage recordings."
         actions={<button className="btn" onClick={inputs.reload}><RefreshCw size={13} /></button>} />
-      <div className="flex items-center gap-1 px-6 border-b border-line">
+      <div className="flex flex-wrap items-center gap-x-1 px-4 md:px-6 border-b border-line">
         {([["dvr", "DVR browser"], ["clips", "Clips"], ["recordings", "Recordings"]] as const).map(([k, l]) => (
-          <button key={k} onClick={() => setTab(k)} className={cx("px-3 h-10 border-b-2 -mb-px", tab === k ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink")}>{l}</button>
+          <button key={k} onClick={() => setTab(k)} className={cx("px-3 h-10 border-b-2 -mb-px whitespace-nowrap", tab === k ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink")}>{l}</button>
         ))}
         <div className="flex-1" />
-        <select className="input w-56 h-7 my-1.5" value={selInput?.id ?? ""} onChange={(e) => setParams(e.target.value ? { input: e.target.value } : {})}>
+        <select className="input w-full md:w-56 md:h-7 my-1.5" value={selInput?.id ?? ""} onChange={(e) => setParams(e.target.value ? { input: e.target.value } : {})}>
           {tab !== "dvr" && <option value="">All inputs</option>}
           {(tab === "dvr" ? dvrInputs : all).map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
         </select>

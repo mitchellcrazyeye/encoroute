@@ -205,7 +205,7 @@ export function InputPanel({ input, onClose }: { input: Input; onClose: () => vo
           {ingest.map((u) => (
             <div key={u.protocol + u.url}>
               {u.server ? (
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   <CopyField label={`${u.protocol} server`} value={u.server} />
                   <CopyField label="Stream key" value={u.stream_key ?? ""} secret={!!key} />
                 </div>

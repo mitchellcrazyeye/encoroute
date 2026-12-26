@@ -36,6 +36,7 @@ type env struct {
 	url string
 	bus *events.Bus
 	st  *store.Store
+	dir string // the data directory
 }
 
 func newEnv(t *testing.T) *env {
@@ -77,7 +78,7 @@ func newEnv(t *testing.T) *env {
 	})
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return &env{t: t, url: srv.URL, bus: bus, st: st}
+	return &env{t: t, url: srv.URL, bus: bus, st: st, dir: dir}
 }
 
 // client is an HTTP client with its own cookie jar (a "browser") and optional bearer token.

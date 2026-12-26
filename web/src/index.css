@@ -45,6 +45,18 @@
   .table tr:hover td { @apply bg-panel-2/40; }
 }
 
+/* Phones: wide tables scroll sideways instead of squashing; text fields at 16px so iOS doesn't zoom
+   in on focus; bigger tap targets. */
+@media (max-width: 767px) {
+  .table { display: block; overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch; }
+  .input, select.input { font-size: 16px; height: 2.5rem; }
+  textarea.input { font-size: 14px; }
+  .btn { height: 2.25rem; }
+  .btn-sm { height: 2rem; padding-left: 0.6rem; padding-right: 0.6rem; }
+}
+.pt-safe { padding-top: env(safe-area-inset-top); }
+.pb-safe { padding-bottom: env(safe-area-inset-bottom); }
+
 /* React Flow, dark */
 .react-flow { --xy-background-color: transparent; }
 .react-flow__attribution { display: none; }

@@ -92,7 +92,7 @@ export default function Library() {
       <PageHeader title="Media library"
         sub={<>Video and audio files for file inputs: music under a silent camera, a holding loop, a playlist. Each file is prepared once
           when it's uploaded (copied when its codecs already fit, converted once otherwise), so playing it never encodes.</>} />
-      <div className="p-6 space-y-3">
+      <div className="p-4 md:p-6 space-y-3">
       {write && <div className="mb-4"><UploadZone onUploaded={() => list.reload()} /></div>}
       <ErrorNote error={list.error} />
       {list.data && <div className="text-xs text-ink-3 mb-2">

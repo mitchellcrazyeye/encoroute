@@ -192,9 +192,9 @@ export default function Alerts() {
       <PageHeader title="Alerts" sub="Send stream events to Discord, Slack, Telegram, email or your own webhook."
         actions={write && (tab === "channels" ? <button className="btn btn-primary" onClick={() => setDlg({ kind: "channel" })}><Plus size={14} /> Channel</button>
           : tab === "rules" ? <button className="btn btn-primary" onClick={() => setDlg({ kind: "rule" })}><Plus size={14} /> Rule</button> : null)} />
-      <div className="flex gap-1 px-6 border-b border-line">
+      <div className="flex gap-1 px-4 md:px-6 border-b border-line overflow-x-auto">
         {([["rules", "Rules"], ["channels", "Channels"], ["log", "Delivery log"], ["events", "Event feed"]] as const).map(([k, l]) => (
-          <button key={k} onClick={() => setTab(k)} className={cx("px-3 h-10 border-b-2 -mb-px", tab === k ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink")}>{l}</button>
+          <button key={k} onClick={() => setTab(k)} className={cx("px-3 h-10 border-b-2 -mb-px whitespace-nowrap", tab === k ? "border-accent text-ink" : "border-transparent text-ink-3 hover:text-ink")}>{l}</button>
         ))}
       </div>
       <ErrorNote error={channels.error || rules.error} />

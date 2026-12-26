@@ -472,6 +472,61 @@ paths:
                   ok: { type: boolean }
                   error: { type: string }
 
+  /storage/usage:
+    get:
+      tags: [Storage]
+      summary: How much is stored, on this server's disk and in each storage target
+      description: |
+        Scope: storage:read. The disk's size and free space; what Encoroute's data folder holds, by kind
+        (hard-linked files counted once); and for each storage target, the bytes and objects under its
+        prefix, grouped by top-level folder. Disk figures are reused for 30 s and bucket listings for
+        10 minutes (listing requests may be billed by the provider); `refresh=1` counts again now.
+        A target that can't be listed has `error` set.
+      parameters:
+        - { name: refresh, in: query, schema: { type: string, enum: ["1"] } }
+      responses:
+        "200":
+          description: Usage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  disk:
+                    type: [object, "null"]
+                    properties: { total: { type: integer }, free: { type: integer }, used: { type: integer } }
+                  local:
+                    type: object
+                    properties:
+                      bytes: { type: integer }
+                      scanned_at: { type: integer }
+                      categories:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            key: { type: string, enum: [recordings, media, dvr, timelapse, timelapse-exports, clips, storage, slates, database, other] }
+                            label: { type: string }
+                            bytes: { type: integer }
+                            files: { type: integer }
+                  targets:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        kind: { type: string, enum: [local, s3] }
+                        location: { type: string }
+                        bytes: { type: integer }
+                        objects: { type: integer }
+                        groups:
+                          type: array
+                          items: { type: object, properties: { name: { type: string }, bytes: { type: integer }, objects: { type: integer } } }
+                        truncated: { type: boolean, description: Stopped counting at 2,000,000 objects or 90 s }
+                        error: { type: string }
+                        scanned_at: { type: integer }
+
   /inputs:
     get:
       tags: [Inputs]

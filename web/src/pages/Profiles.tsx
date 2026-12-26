@@ -43,7 +43,7 @@ function ProfileDialog({ p, caps, onClose, onSaved }: { p?: Profile; caps?: { hw
         {Object.entries(ladders).map(([n, rs]) => <button key={n} className="btn btn-sm" onClick={() => setF({ ...f, name: f.name || n, renditions: rs.map((r) => ({ ...r })) })}>{n}</button>)}</div>}
       <div>
         <span className="label">Renditions</span>
-        <div className="space-y-2">
+        <div className="space-y-2 overflow-x-auto pb-1">
           {f.renditions.map((r, i) => (
             <div key={i} className="grid grid-cols-[90px_90px_70px_70px_80px_90px_70px_32px] gap-1.5 items-end">
               <Field label="Name"><input className="input" value={r.name} onChange={(e) => setR(i, { name: e.target.value })} /></Field>
@@ -118,7 +118,7 @@ export default function Profiles() {
           <button className="btn btn-primary" onClick={() => setDlg({ kind: "profile" })}><Plus size={14} /> Profile</button>
         </>} />
       <ErrorNote error={profiles.error} />
-      <h2 className="px-6 pt-5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2">Transcode profiles</h2>
+      <h2 className="px-4 md:px-6 pt-5 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2">Transcode profiles</h2>
       {profiles.data?.length ? (
         <table className="table">
           <thead><tr><th>Profile</th><th>Renditions</th><th>Audio</th><th>Hardware</th><th /></tr></thead>
@@ -140,8 +140,8 @@ export default function Profiles() {
           </tbody>
         </table>
       ) : <Empty icon={<SlidersHorizontal size={28} />} title="No transcode profiles">Everything is passthrough. Add a profile only for routes that truly need a different resolution, bitrate or codec.</Empty>}
-      <h2 className="px-6 pt-8 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2">Failover slates</h2>
-      <div className="px-6 pb-8 grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
+      <h2 className="px-4 md:px-6 pt-8 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-2">Failover slates</h2>
+      <div className="px-4 md:px-6 pb-8 grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
         {slates.data?.map((s) => (
           <div key={s.id} className="card p-3 flex items-start gap-3">
             <div className="h-12 w-20 rounded bg-panel-2 grid place-items-center text-ink-3 shrink-0"><Image size={18} /></div>

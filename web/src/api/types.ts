@@ -199,3 +199,12 @@ export type TimelapseExport = {
   progress: number; frames: number; duration_s: number; has_local: boolean; storage_id?: string; object_key?: string;
   bytes?: number; error?: string; created_at: number; completed_at?: number;
 };
+
+export type StorageUsage = {
+  disk: { total: number; free: number; used: number } | null;
+  local: { bytes: number; scanned_at: number; categories: { key: string; label: string; bytes: number; files: number }[] };
+  targets: {
+    id: string; name: string; kind: "local" | "s3"; location: string; bytes: number; objects: number;
+    groups: { name: string; bytes: number; objects: number }[]; truncated?: boolean; error?: string; scanned_at: number;
+  }[];
+};

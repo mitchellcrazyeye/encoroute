@@ -91,7 +91,7 @@ export default function Keys() {
           </tbody>
         </table>
       ) : <Empty icon={<KeyRound size={28} />} title="No API keys" />}
-      <label className="flex items-center gap-2 px-6 py-3 text-xs text-ink-3"><input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} /> Show revoked keys</label>
+      <label className="flex items-center gap-2 px-4 md:px-6 py-3 text-xs text-ink-3"><input type="checkbox" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} /> Show revoked keys</label>
       {open && <CreateKey scopes={scopes.data ?? []} onClose={() => setOpen(false)} onCreated={keys.reload} />}
     </div>
   );

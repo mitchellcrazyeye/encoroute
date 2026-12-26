@@ -8,8 +8,8 @@ export function cx(...c: (string | false | null | undefined)[]) {
 
 export function PageHeader({ title, sub, actions }: { title: string; sub?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="flex items-end justify-between gap-4 px-6 pt-5 pb-4 border-b border-line">
-      <div>
+    <div className="flex flex-wrap items-end justify-between gap-3 md:gap-4 px-4 md:px-6 pt-4 md:pt-5 pb-3 md:pb-4 border-b border-line">
+      <div className="min-w-0">
         <h1 className="text-lg font-semibold tracking-tight">{title}</h1>
         {sub && <p className="text-ink-2 mt-0.5">{sub}</p>}
       </div>
@@ -54,14 +54,16 @@ export function Modal({ title, onClose, children, footer, wide }: {
     return () => window.removeEventListener("keydown", k);
   }, [onClose]);
   return createPortal(
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-[2px] p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={cx("card shadow-2xl w-full max-h-[90vh] flex flex-col", wide ? "max-w-3xl" : "max-w-lg")}>
-        <div className="flex items-center justify-between px-5 h-12 border-b border-line shrink-0">
-          <h2 className="font-semibold">{title}</h2>
+    <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-[2px] md:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      {/* Full screen on phones, a centred card on bigger screens. */}
+      <div className={cx("card shadow-2xl w-full h-full md:h-auto max-h-full md:max-h-[90vh] flex flex-col rounded-none md:rounded-lg border-0 md:border pt-safe md:pt-0",
+        wide ? "md:max-w-3xl" : "md:max-w-lg")}>
+        <div className="flex items-center justify-between px-4 md:px-5 h-12 border-b border-line shrink-0">
+          <h2 className="font-semibold truncate">{title}</h2>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close"><X size={15} /></button>
         </div>
-        <div className="p-5 overflow-y-auto space-y-4">{children}</div>
-        {footer && <div className="flex justify-end gap-2 px-5 py-3 border-t border-line shrink-0">{footer}</div>}
+        <div className="p-4 md:p-5 overflow-y-auto space-y-4 flex-1">{children}</div>
+        {footer && <div className="flex justify-end gap-2 px-4 md:px-5 py-3 border-t border-line shrink-0 pb-safe md:pb-3">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -72,8 +74,9 @@ export function Drawer({ title, sub, onClose, children, actions }: {
   title: ReactNode; sub?: ReactNode; onClose: () => void; children: ReactNode; actions?: ReactNode;
 }) {
   return (
-    <aside className="absolute right-0 top-0 bottom-0 z-20 w-[440px] max-w-full border-l border-line bg-panel shadow-2xl flex flex-col">
-      <div className="flex items-start justify-between gap-2 px-5 py-3 border-b border-line shrink-0">
+    // A side panel on bigger screens; on phones it covers the whole screen, header included.
+    <aside className="fixed inset-0 z-40 md:absolute md:inset-auto md:right-0 md:top-0 md:bottom-0 md:z-20 md:w-[440px] max-w-full md:border-l border-line bg-panel shadow-2xl flex flex-col pt-safe md:pt-0">
+      <div className="flex items-start justify-between gap-2 px-4 md:px-5 py-3 border-b border-line shrink-0">
         <div className="min-w-0">
           <div className="font-semibold truncate">{title}</div>
           {sub && <div className="text-ink-3 text-xs mt-0.5 truncate">{sub}</div>}
@@ -83,7 +86,7 @@ export function Drawer({ title, sub, onClose, children, actions }: {
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close"><X size={15} /></button>
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto">{children}</div>
+      <div className="flex-1 overflow-y-auto pb-safe">{children}</div>
     </aside>
   );
 }
