@@ -50,6 +50,11 @@ func (s *Server) checkInputRefs(ctx context.Context, in *store.Input) error {
 			return errors.New("record_storage_id does not exist")
 		}
 	}
+	if in.DVRArchiveStorageID != "" {
+		if _, err := s.Store.GetStorageTarget(ctx, in.DVRArchiveStorageID); err != nil {
+			return errors.New("dvr_archive_storage_id does not exist")
+		}
+	}
 	return nil
 }
 
@@ -492,15 +497,25 @@ func (s *Server) createClip(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	if req.Seconds == 0 {
-		req.Seconds = 30
-	}
 	if req.Destination == "" {
 		req.Destination = "local"
 	}
-	if req.Seconds < 1 || req.Seconds > 3600 || req.EndOffset < 0 || req.EndOffset > 7*24*3600 {
-		s.fail(w, r, http.StatusUnprocessableEntity, "seconds must be 1–3600 and end_offset 0–604800")
-		return
+	if req.StartAt != 0 || req.EndAt != 0 {
+		// An absolute range, possibly from the DVR archive.
+		if req.EndAt <= req.StartAt || req.EndAt-req.StartAt > 3600*1000 || req.StartAt <= 0 {
+			s.fail(w, r, http.StatusUnprocessableEntity, "start_at and end_at (unix ms) must span 1 ms to 1 hour")
+			return
+		}
+		req.Seconds = int((req.EndAt - req.StartAt + 999) / 1000)
+		req.EndOffset = int(max(0, time.Now().UnixMilli()-req.EndAt) / 1000)
+	} else {
+		if req.Seconds == 0 {
+			req.Seconds = 30
+		}
+		if req.Seconds < 1 || req.Seconds > 3600 || req.EndOffset < 0 || req.EndOffset > 7*24*3600 {
+			s.fail(w, r, http.StatusUnprocessableEntity, "seconds must be 1–3600 and end_offset 0–604800")
+			return
+		}
 	}
 	if req.Destination != "local" && req.Destination != "s3" && req.Destination != "both" {
 		s.fail(w, r, http.StatusUnprocessableEntity, "destination must be local, s3 or both")

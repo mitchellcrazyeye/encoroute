@@ -36,6 +36,8 @@ type Input struct {
 	RecordRotate           string          `json:"record_rotate"`
 	RecordStorageID        string          `json:"record_storage_id,omitempty"`
 	RecordDeleteLocal      bool            `json:"record_delete_local"`
+	DVRArchiveStorageID    string          `json:"dvr_archive_storage_id,omitempty"` // archive footage that ages out of the window
+	DVRArchiveKeepS        int             `json:"dvr_archive_keep_s"`               // total age kept in the archive, 0 = until deleted
 	Tags                   []string        `json:"tags"`
 	UIPosition             json.RawMessage `json:"ui_position,omitempty"`
 	CreatedAt              int64           `json:"created_at"`
@@ -46,7 +48,8 @@ const inputCols = `id, name, slug, mode, protocol, COALESCE(source_url,''), sour
 	COALESCE(srt_latency_ms,0), stream_key_hash, COALESCE(stream_key_prefix,''), test_options, enabled, on_demand,
 	on_demand_start_timeout_ms, on_demand_close_after_ms, COALESCE(backup_input_id,''), COALESCE(slate_id,''),
 	failover_timeout_ms, restore_after_ms, dvr_enabled, dvr_window_s, record_enabled, record_format, record_rotate,
-	COALESCE(record_storage_id,''), record_delete_local, tags, ui_position, created_at, updated_at, failover_enabled, media_options`
+	COALESCE(record_storage_id,''), record_delete_local, tags, ui_position, created_at, updated_at, failover_enabled, media_options,
+	COALESCE(dvr_archive_storage_id,''), dvr_archive_keep_s`
 
 func scanInput(r scanner) (*Input, error) {
 	in := &Input{}
@@ -55,7 +58,8 @@ func scanInput(r scanner) (*Input, error) {
 		&in.SRTLatencyMS, &in.StreamKeyHash, &in.StreamKeyPrefix, &testOpts, &in.Enabled, &in.OnDemand,
 		&in.OnDemandStartTimeoutMS, &in.OnDemandCloseAfterMS, &in.BackupInputID, &in.SlateID, &in.FailoverTimeoutMS,
 		&in.RestoreAfterMS, &in.DVREnabled, &in.DVRWindowS, &in.RecordEnabled, &in.RecordFormat, &in.RecordRotate, &in.RecordStorageID,
-		&in.RecordDeleteLocal, &tags, &ui, &in.CreatedAt, &in.UpdatedAt, &in.FailoverEnabled, &mediaOpts)
+		&in.RecordDeleteLocal, &tags, &ui, &in.CreatedAt, &in.UpdatedAt, &in.FailoverEnabled, &mediaOpts,
+		&in.DVRArchiveStorageID, &in.DVRArchiveKeepS)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -97,26 +101,26 @@ func (s *Store) SaveInput(ctx context.Context, in *Input, insert bool) error {
 			srt_latency_ms, stream_key_hash, stream_key_prefix, test_options, enabled, on_demand, on_demand_start_timeout_ms,
 			on_demand_close_after_ms, backup_input_id, slate_id, failover_timeout_ms, restore_after_ms, dvr_enabled, dvr_window_s,
 			record_enabled, record_format, record_rotate, record_storage_id, record_delete_local, tags, ui_position, created_at, updated_at,
-			failover_enabled, media_options)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			failover_enabled, media_options, dvr_archive_storage_id, dvr_archive_keep_s)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.ID, in.Name, in.Slug, in.Mode, in.Protocol, nullStr(in.SourceURL), in.SourceSecretEnc, nullStr(in.SRTMode),
 			nullInt(in.SRTLatencyMS), in.StreamKeyHash, nullStr(in.StreamKeyPrefix), rawOrNil(in.TestOptions), b2i(in.Enabled),
 			b2i(in.OnDemand), in.OnDemandStartTimeoutMS, in.OnDemandCloseAfterMS, nullStr(in.BackupInputID), nullStr(in.SlateID),
 			in.FailoverTimeoutMS, in.RestoreAfterMS, b2i(in.DVREnabled), in.DVRWindowS, b2i(in.RecordEnabled), in.RecordFormat, in.RecordRotate,
 			nullStr(in.RecordStorageID), b2i(in.RecordDeleteLocal), string(tags), rawOrNil(in.UIPosition),
-			in.CreatedAt, in.UpdatedAt, b2i(in.FailoverEnabled), rawOrNil(in.MediaOptions))
+			in.CreatedAt, in.UpdatedAt, b2i(in.FailoverEnabled), rawOrNil(in.MediaOptions), nullStr(in.DVRArchiveStorageID), in.DVRArchiveKeepS)
 	} else {
 		err = affected(s.DB.ExecContext(ctx, `UPDATE inputs SET name=?, slug=?, mode=?, protocol=?, source_url=?, source_secret_enc=?,
 			srt_mode=?, srt_latency_ms=?, stream_key_hash=?, stream_key_prefix=?, test_options=?, enabled=?, on_demand=?,
 			on_demand_start_timeout_ms=?, on_demand_close_after_ms=?, backup_input_id=?, slate_id=?, failover_timeout_ms=?,
 			restore_after_ms=?, dvr_enabled=?, dvr_window_s=?, record_enabled=?, record_format=?, record_rotate=?, record_storage_id=?,
-			record_delete_local=?, tags=?, ui_position=?, updated_at=?, failover_enabled=?, media_options=? WHERE id=?`,
+			record_delete_local=?, tags=?, ui_position=?, updated_at=?, failover_enabled=?, media_options=?, dvr_archive_storage_id=?, dvr_archive_keep_s=? WHERE id=?`,
 			in.Name, in.Slug, in.Mode, in.Protocol, nullStr(in.SourceURL), in.SourceSecretEnc, nullStr(in.SRTMode),
 			nullInt(in.SRTLatencyMS), in.StreamKeyHash, nullStr(in.StreamKeyPrefix), rawOrNil(in.TestOptions), b2i(in.Enabled),
 			b2i(in.OnDemand), in.OnDemandStartTimeoutMS, in.OnDemandCloseAfterMS, nullStr(in.BackupInputID), nullStr(in.SlateID),
 			in.FailoverTimeoutMS, in.RestoreAfterMS, b2i(in.DVREnabled), in.DVRWindowS, b2i(in.RecordEnabled), in.RecordFormat, in.RecordRotate,
 			nullStr(in.RecordStorageID), b2i(in.RecordDeleteLocal), string(tags), rawOrNil(in.UIPosition),
-			in.UpdatedAt, b2i(in.FailoverEnabled), rawOrNil(in.MediaOptions), in.ID))
+			in.UpdatedAt, b2i(in.FailoverEnabled), rawOrNil(in.MediaOptions), nullStr(in.DVRArchiveStorageID), in.DVRArchiveKeepS, in.ID))
 	}
 	if isUnique(err) {
 		return ErrConflict

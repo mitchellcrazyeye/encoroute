@@ -109,8 +109,14 @@ Upload video and audio files and play them as an input, just like a camera.
 ### ⏪ DVR, clips and recordings
 
 - **Rolling DVR.** Scrub back through the last hours of any input right in the dashboard.
+- **DVR archive.** Keep a short window on the server and send everything older to your bucket, for
+  as long as you choose (keep 3 hours here and 4 days in B2, say). It is uploaded as recorded in
+  10-minute files, with no encoding, then played back and clipped from the same DVR page.
 - **Clips for social.** Cut the last 30 seconds, or any range, into a fast-start MP4 ready to post.
   Clips are copied from the buffer, not re-encoded.
+- **Clip desk links for your social team.** Share a link (no account needed) to a page with the
+  live feed, a scrub bar, in/out keys and one-click "last 30 seconds" grabs. Highlights land in a
+  grid, ready to preview, rename and download. Links expire or can be revoked at any time.
 - **Recordings** to MP4 or MKV, built from the DVR buffer, so nothing is written to disk twice.
 - **Automatic upload** to AWS S3, Backblaze B2, Cloudflare R2 or MinIO, retried until it succeeds,
   with the local copy kept or removed afterwards.

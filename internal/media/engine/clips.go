@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -91,14 +93,19 @@ func (e *Engine) remux(segs []string, out, format string, ss, dur float64, preci
 	return os.Rename(tmp, out)
 }
 
-// ClipRequest is POST /api/v1/streams/{id}/clip.
+// ClipRequest is POST /api/v1/streams/{id}/clip. The range is either the last Seconds ending
+// EndOffset seconds ago, or StartAt–EndAt (unix ms), which may reach back into the DVR archive.
 type ClipRequest struct {
 	Seconds     int    `json:"seconds"`
 	EndOffset   int    `json:"end_offset"`
+	StartAt     int64  `json:"start_at"`
+	EndAt       int64  `json:"end_at"`
 	Precise     bool   `json:"precise"`
 	Destination string `json:"destination"` // local | s3 | both
 	StorageID   string `json:"storage_id"`
+	Title       string `json:"title"`
 	RequestedBy string `json:"-"`
+	DeskID      string `json:"-"`
 }
 
 // CreateClip validates a clip request and starts the job. It returns the pending clip row.
@@ -109,24 +116,39 @@ func (e *Engine) CreateClip(ctx context.Context, inputID string, req ClipRequest
 	}
 	in.mu.Lock()
 	d := in.dvr
-	enabled := in.cfg.DVREnabled
-	in.mu.Unlock()
-	if d == nil || !enabled {
-		return nil, ErrNoDVR
+	if !in.cfg.DVREnabled {
+		d = nil // a ring kept only for recording holds 30 s, not a window to clip from
 	}
+	in.mu.Unlock()
 	to := time.Now().Add(-time.Duration(req.EndOffset) * time.Second).UnixMilli()
 	from := to - int64(req.Seconds)*1000
-	d.mu.Lock()
+	if req.EndAt > 0 {
+		from, to = req.StartAt, req.EndAt
+	}
 	var oldest int64
-	if len(d.segs) > 0 {
-		oldest = d.segs[0].Start
+	if d != nil {
+		d.mu.Lock()
+		if len(d.segs) > 0 {
+			oldest = d.segs[0].Start
+		}
+		d.mu.Unlock()
 	}
-	d.mu.Unlock()
-	if oldest == 0 {
-		return nil, fmt.Errorf("the DVR window is empty: the input has not been live since DVR was enabled")
-	}
-	if to < oldest {
-		return nil, fmt.Errorf("the requested range ended before the DVR window starts (%ds ago)", int(time.Since(time.UnixMilli(oldest)).Seconds()))
+	if oldest == 0 || from < oldest {
+		cs, err := e.st.DVRChunksBetween(ctx, inputID, from, to)
+		if err != nil {
+			return nil, err
+		}
+		if len(cs) == 0 {
+			switch {
+			case d == nil:
+				return nil, ErrNoDVR
+			case oldest == 0:
+				return nil, fmt.Errorf("the DVR window is empty: the input has not been live since DVR was enabled")
+			case to <= oldest:
+				return nil, fmt.Errorf("the requested range ended before the DVR window starts (%ds ago) and none of it is archived",
+					int(time.Since(time.UnixMilli(oldest)).Seconds()))
+			}
+		}
 	}
 	storageID := ""
 	if req.Destination != "local" {
@@ -138,7 +160,7 @@ func (e *Engine) CreateClip(ctx context.Context, inputID string, req ClipRequest
 	}
 	c := &store.Clip{ID: ids.New(), InputID: inputID, RequestedBy: req.RequestedBy, Seconds: req.Seconds,
 		EndOffsetS: req.EndOffset, Precise: req.Precise, Destination: req.Destination, Status: "pending",
-		StorageID: storageID, CreatedAt: time.Now().UnixMilli()}
+		StorageID: storageID, CreatedAt: time.Now().UnixMilli(), Title: req.Title, DeskID: req.DeskID}
 	if err := e.st.CreateClip(ctx, c); err != nil {
 		return nil, err
 	}
@@ -184,12 +206,11 @@ func (e *Engine) runClip(c *store.Clip, d *dvrRun, from, to int64) {
 	}
 	c.Status = "processing"
 	_ = e.st.UpdateClip(ctx, c)
-	segs, start, end, err := d.rangeSegments(ctx, from, to)
+	pieces, start, end, err := e.clipPieces(ctx, c.InputID, d, from, to)
 	if err != nil {
 		fail(err)
 		return
 	}
-	// Hold the segments with hard links so the ring cannot delete them mid-remux.
 	dir := filepath.Join(e.cfg.DataDir, "clips")
 	work := filepath.Join(dir, "tmp-"+c.ID)
 	if err := os.MkdirAll(work, 0o755); err != nil {
@@ -197,21 +218,15 @@ func (e *Engine) runClip(c *store.Clip, d *dvrRun, from, to int64) {
 		return
 	}
 	defer os.RemoveAll(work)
-	var files []string
-	for _, s := range segs {
-		dst := filepath.Join(work, strconv.Itoa(s.Seq)+".ts")
-		if err := os.Link(d.file(s), dst); err != nil {
-			if err := copyFile(d.file(s), dst); err != nil {
-				fail(fmt.Errorf("segment %d is gone: %w", s.Seq, err))
-				return
-			}
-		}
-		files = append(files, dst)
+	files, err := e.materialise(ctx, d, pieces, work)
+	if err != nil {
+		fail(err)
+		return
 	}
 	if c.Precise {
-		start = max(from, segs[0].Start)
+		start = max(from, pieces[0].start)
 	}
-	ss := float64(start-segs[0].Start) / 1000
+	ss := float64(start-pieces[0].start) / 1000
 	dur := float64(end-start) / 1000
 	out := filepath.Join(dir, c.ID+".mp4")
 	if err := e.remux(files, out, "mp4", ss, dur, c.Precise); err != nil {
@@ -239,6 +254,137 @@ func (e *Engine) runClip(c *store.Clip, d *dvrRun, from, to int64) {
 	}
 	key := fmt.Sprintf("clips/%s/%s_%s.mp4", slug, time.UnixMilli(start).UTC().Format("20060102-150405"), c.ID)
 	e.queueUpload(c.StorageID, "clip", c.ID, out, key)
+}
+
+// clipPiece is one segment of a clip's range, in the DVR window or in an archived chunk.
+type clipPiece struct {
+	start, dur int64
+	epoch      string
+	keys       []int64
+	ring       *dvrSeg
+	chunk      *store.DVRChunk
+	off, bytes int64
+}
+
+// clipPieces returns the segments covering [from, to] (unix ms) from the window and the archive,
+// the keyframe-snapped start and the end actually available. It waits up to 8 s for the window
+// segment holding "to" to finish.
+func (e *Engine) clipPieces(ctx context.Context, inputID string, d *dvrRun, from, to int64) ([]clipPiece, int64, int64, error) {
+	var ps []clipPiece
+	ringStart := int64(math.MaxInt64)
+	if d != nil {
+		segs, first, err := d.segmentsFor(ctx, from, to)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		if first > 0 {
+			ringStart = first
+		}
+		for _, s := range segs {
+			ps = append(ps, clipPiece{start: s.Start, dur: s.Dur, epoch: s.Epoch, keys: s.Keys, ring: s})
+		}
+	}
+	if from < ringStart {
+		cs, err := e.st.DVRChunksBetween(ctx, inputID, from, min(to, ringStart))
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		for _, c := range cs {
+			for _, s := range c.Segments {
+				if s.Start+s.Dur > from && s.Start < to && s.Start < ringStart {
+					ps = append(ps, clipPiece{start: s.Start, dur: s.Dur, epoch: c.Epoch, keys: s.Keys, chunk: c, off: s.Offset, bytes: s.Bytes})
+				}
+			}
+		}
+	}
+	sort.SliceStable(ps, func(i, j int) bool { return ps[i].start < ps[j].start })
+	if len(ps) == 0 {
+		return nil, 0, 0, fmt.Errorf("the DVR window and archive have no media between %s and %s",
+			time.UnixMilli(from).UTC().Format(time.RFC3339), time.UnixMilli(to).UTC().Format(time.RFC3339))
+	}
+	// Keep only the run of segments without a gap or layout change at the end of the range.
+	for i := len(ps) - 1; i > 0; i-- {
+		if ps[i].epoch != ps[i-1].epoch {
+			ps = ps[i:]
+			break
+		}
+	}
+	first := ps[0]
+	start := first.start
+	for _, k := range first.keys {
+		if first.start+k <= from {
+			start = first.start + k
+		}
+	}
+	if start < first.start || from < first.start {
+		start = first.start
+	}
+	last := ps[len(ps)-1]
+	end := min(to, last.start+last.dur)
+	return ps, start, end, nil
+}
+
+// materialise puts a clip's pieces in the work folder: window segments as hard links (so the ring
+// cannot delete them mid-remux), archived runs as one ranged read per chunk.
+func (e *Engine) materialise(ctx context.Context, d *dvrRun, ps []clipPiece, work string) ([]string, error) {
+	var files []string
+	fetch := func(c *store.DVRChunk, off, n int64) error {
+		dst := filepath.Join(work, fmt.Sprintf("a%04d.ts", len(files)))
+		r, err := e.chunkRange(ctx, c, off, n)
+		if err != nil {
+			return err
+		}
+		defer r.Close()
+		f, err := os.Create(dst)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, r); err != nil {
+			f.Close()
+			return fmt.Errorf("read archived footage: %w", err)
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		files = append(files, dst)
+		return nil
+	}
+	for i := 0; i < len(ps); i++ {
+		p := ps[i]
+		if p.ring != nil {
+			dst := filepath.Join(work, fmt.Sprintf("r%d.ts", p.ring.Seq))
+			if err := os.Link(d.file(p.ring), dst); err == nil || copyFile(d.file(p.ring), dst) == nil {
+				files = append(files, dst)
+				continue
+			}
+			// The segment aged out meanwhile: it is in the archive now.
+			cs, _ := e.st.DVRChunksBetween(ctx, d.in.ID, p.start, p.start+1)
+			found := false
+			for _, c := range cs {
+				for _, s := range c.Segments {
+					if s.Start == p.start {
+						if err := fetch(c, s.Offset, s.Bytes); err != nil {
+							return nil, err
+						}
+						found = true
+					}
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("segment %d is gone", p.ring.Seq)
+			}
+			continue
+		}
+		j := i
+		for j+1 < len(ps) && ps[j+1].chunk == p.chunk && ps[j+1].off == ps[j].off+ps[j].bytes {
+			j++
+		}
+		if err := fetch(p.chunk, p.off, ps[j].off+ps[j].bytes-p.off); err != nil {
+			return nil, err
+		}
+		i = j
+	}
+	return files, nil
 }
 
 func (e *Engine) clipReady(c *store.Clip) {
@@ -307,6 +453,9 @@ func (e *Engine) runUpload(j *store.UploadJob) {
 	if j.Attempts >= 10 {
 		j.Status = "failed"
 		e.event("upload.failed", events.Critical, j.SubjectType, j.SubjectID, map[string]any{"error": j.Error, "object_key": j.ObjectKey})
+		if j.SubjectType == "dvr_chunk" {
+			e.chunkUploadFailed(j)
+		}
 	} else {
 		j.Status = "queued"
 		backoff := time.Duration(min(1<<j.Attempts, 360)) * 10 * time.Second
@@ -330,6 +479,12 @@ func (e *Engine) upload(ctx context.Context, j *store.UploadJob) error {
 	t, err := e.st.GetStorageTarget(ctx, j.StorageID)
 	if err != nil {
 		return fmt.Errorf("storage target: %w", err)
+	}
+	if j.SubjectType == "dvr_chunk" {
+		if _, err := e.st.GetDVRChunk(ctx, j.SubjectID); errors.Is(err, store.ErrNotFound) {
+			return nil // expired or deleted before it was uploaded
+		}
+		return e.uploadChunk(ctx, t, j)
 	}
 	if t.Kind == "local" {
 		dir, err := storage.LocalDir(e.cfg.StorageRoot, t.PathPrefix)
@@ -407,6 +562,8 @@ func (e *Engine) uploaded(j *store.UploadJob) {
 		e.clipReady(c)
 	case "timelapse_export":
 		e.exportUploaded(j)
+	case "dvr_chunk":
+		e.chunkUploaded(j)
 	case "recording_file":
 		drop := false
 		if rec, err := e.recordingOfFile(ctx, j.SubjectID); err == nil && rec.InputID != "" {

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider, useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
@@ -13,6 +14,9 @@ import Keys from "./pages/Keys";
 import Storage from "./pages/Storage";
 import Users from "./pages/Users";
 import System from "./pages/System";
+
+// The clip desk is public (its link is the key) and loads on its own, without the dashboard.
+const Desk = lazy(() => import("./pages/Desk"));
 
 function Gate() {
   const { user, ready } = useAuth();
@@ -41,7 +45,10 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Gate />
+        <Routes>
+          <Route path="/desk/:key" element={<Suspense fallback={null}><Desk /></Suspense>} />
+          <Route path="*" element={<Gate />} />
+        </Routes>
         <Toasts />
       </BrowserRouter>
     </AuthProvider>

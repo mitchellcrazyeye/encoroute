@@ -27,6 +27,7 @@ var dataCategories = []struct{ key, label string }{
 	{"recordings", "Recordings"},
 	{"media", "Media library"},
 	{"dvr", "Live DVR buffer"},
+	{"dvr-archive", "DVR archive waiting to upload"},
 	{"timelapse", "Timelapse frames"},
 	{"timelapse-exports", "Timelapse exports"},
 	{"clips", "Clips"},

@@ -340,17 +340,20 @@ func (d *dvrRun) sweeper(ctx context.Context) {
 			window = 30 * time.Second // recording only: keep a short live edge
 		}
 		cutoff := time.Now().Add(-window).UnixMilli()
+		archive := cfg.DVREnabled && cfg.DVRArchiveStorageID != ""
 		d.mu.Lock()
 		var drop []*dvrSeg
-		for len(d.segs) > 1 && d.segs[0].end() < cutoff {
-			drop = append(drop, d.segs[0])
-			if d.segs[1].Disc {
-				d.discSeq++
+		var staged []*store.DVRChunk
+		if archive {
+			staged, drop = d.archiveHeadLocked(cutoff, cfg)
+		} else {
+			n := 0
+			for n < len(d.segs)-1 && d.segs[n].end() < cutoff {
+				n++
 			}
-			d.segs = d.segs[1:]
+			drop = d.popLocked(n)
 		}
 		for _, s := range drop {
-			d.bytes -= s.Bytes
 			os.Remove(d.file(s))
 		}
 		if len(drop) > 0 {
@@ -364,6 +367,9 @@ func (d *dvrRun) sweeper(ctx context.Context) {
 			}
 		}
 		d.mu.Unlock()
+		for _, c := range staged {
+			d.in.e.queueChunk(c)
+		}
 		if len(drop) > 0 {
 			d.removeEmptyEpochs()
 		}
@@ -371,6 +377,20 @@ func (d *dvrRun) sweeper(ctx context.Context) {
 			d.stopRec(cont.rec.ID, "") // the session ended
 		}
 	}
+}
+
+// popLocked removes the n oldest segments from the window (their files stay until the caller
+// removes them).
+func (d *dvrRun) popLocked(n int) []*dvrSeg {
+	drop := append([]*dvrSeg(nil), d.segs[:n]...)
+	for i := 0; i < n; i++ {
+		if i+1 < len(d.segs) && d.segs[i+1].Disc {
+			d.discSeq++
+		}
+		d.bytes -= d.segs[i].Bytes
+	}
+	d.segs = d.segs[n:]
+	return drop
 }
 
 func (d *dvrRun) rewriteIndexLocked() {
@@ -422,9 +442,10 @@ func (in *Input) dvrStatusLocked() *DVRStatus {
 
 // ── clip support ────────────────────────────────────────────────────────────
 
-// rangeSegments returns the segments covering [from, to] (unix ms), the keyframe-snapped start,
-// and the end actually available. It waits up to 8 s for the segment holding "to" to finish.
-func (d *dvrRun) rangeSegments(ctx context.Context, from, to int64) ([]*dvrSeg, int64, int64, error) {
+// segmentsFor returns the window segments overlapping [from, to] (unix ms) and the start of the
+// oldest segment in the window (0 when it is empty). It waits up to 8 s for the segment holding
+// "to" to finish.
+func (d *dvrRun) segmentsFor(ctx context.Context, from, to int64) ([]*dvrSeg, int64, error) {
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		d.mu.Lock()
@@ -434,12 +455,12 @@ func (d *dvrRun) rangeSegments(ctx context.Context, from, to int64) ([]*dvrSeg, 
 		}
 		ch := d.added
 		d.mu.Unlock()
-		if newest >= to || time.Now().After(deadline) {
+		if newest >= to || newest == 0 || time.Now().After(deadline) {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return nil, 0, 0, ctx.Err()
+			return nil, 0, ctx.Err()
 		case <-ch:
 		case <-time.After(time.Until(deadline)):
 		}
@@ -452,29 +473,11 @@ func (d *dvrRun) rangeSegments(ctx context.Context, from, to int64) ([]*dvrSeg, 
 			out = append(out, s)
 		}
 	}
-	if len(out) == 0 {
-		return nil, 0, 0, fmt.Errorf("the DVR window has no media between %s and %s",
-			time.UnixMilli(from).UTC().Format(time.RFC3339), time.UnixMilli(to).UTC().Format(time.RFC3339))
+	var first int64
+	if len(d.segs) > 0 {
+		first = d.segs[0].Start
 	}
-	// Keep only the run of segments without a gap or layout change at the end of the range.
-	for i := len(out) - 1; i > 0; i-- {
-		if out[i].Epoch != out[i-1].Epoch {
-			out = out[i:]
-			break
-		}
-	}
-	first := out[0]
-	start := first.Start
-	for _, k := range first.Keys {
-		if first.Start+k <= from {
-			start = first.Start + k
-		}
-	}
-	if start < first.Start || from < first.Start {
-		start = first.Start
-	}
-	end := min(to, out[len(out)-1].end())
-	return out, start, end, nil
+	return out, first, nil
 }
 
 // ── HLS DVR playlist ────────────────────────────────────────────────────────
@@ -484,9 +487,23 @@ func (e *Engine) DVRToken(inputID string, ttl time.Duration) (string, time.Time)
 	return e.PlaybackToken("dvr:"+inputID, ttl)
 }
 
+// DVRArchiveToken signs a token for an input's archive playlist. It is separate from the window's
+// token so a clip desk link can be given the live window without the archive.
+func (e *Engine) DVRArchiveToken(inputID string, ttl time.Duration) (string, time.Time) {
+	return e.PlaybackToken("dvrarchive:"+inputID, ttl)
+}
+
 // ServeDVR serves /hls/{input}/dvr.m3u8 and /hls/{input}/dvr/{seq}.ts.
 func (e *Engine) ServeDVR(w http.ResponseWriter, r *http.Request, inputID, rest string) {
 	token := r.URL.Query().Get("token")
+	if rest == "archive.m3u8" || strings.HasPrefix(rest, "archive/") {
+		if !e.CheckToken("dvrarchive:"+inputID, token) {
+			http.Error(w, "missing or invalid token", http.StatusUnauthorized)
+			return
+		}
+		e.serveArchive(w, r, inputID, rest, token)
+		return
+	}
 	if !e.CheckToken("dvr:"+inputID, token) {
 		http.Error(w, "missing or invalid token", http.StatusUnauthorized)
 		return

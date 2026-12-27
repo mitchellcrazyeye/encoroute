@@ -941,13 +941,119 @@ paths:
                   expires_at: { type: integer }
         "409": { $ref: "#/components/responses/Problem" }
 
+  /inputs/{id}/dvr/archive:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Archived DVR footage and a signed playlist URL
+      description: |
+        Scope: dvr:read. With `dvr_archive_storage_id` set, footage that ages out of the window is joined byte for byte
+        into MPEG-TS files of up to ten minutes (no encoding) and uploaded under `dvr-archive/{slug}/{date}/`.
+        `spans` are stretches without gaps. Append `&from=&to=` (unix ms, up to 12 hours) to `playlist_url` for a VOD
+        HLS playlist of byte ranges, read from the bucket through this server. Footage still waiting to upload plays
+        from this server.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200":
+          description: Archive summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  archive:
+                    type: object
+                    properties:
+                      chunks: { type: integer }
+                      bytes: { type: integer }
+                      pending: { type: integer, description: Staged on this server, not uploaded yet }
+                      failed: { type: integer, description: "Uploads that gave up: the footage stays here and is retried every 6 hours" }
+                      oldest_at: { type: integer }
+                      newest_at: { type: integer }
+                      spans: { type: array, items: { type: object, properties: { start_at: { type: integer }, end_at: { type: integer }, bytes: { type: integer } } } }
+                  storage_id: { type: string }
+                  storage_name: { type: string }
+                  keep_s: { type: integer }
+                  window_s: { type: integer }
+                  playlist_url: { type: string }
+                  expires_at: { type: integer }
+    delete:
+      tags: [DVR, clips & recordings]
+      summary: Delete archived footage
+      description: "Scope: recordings:write. Deletes the archive files overlapping `from`–`to` (unix ms; whole files of up to ten minutes) from the storage target. Without a range, the whole archive of this input."
+      parameters:
+        - { $ref: "#/components/parameters/ID" }
+        - { name: from, in: query, schema: { type: integer } }
+        - { name: to, in: query, schema: { type: integer } }
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: integer }, bytes: { type: integer }, error: { type: string } } }
+
+  /inputs/{id}/desks:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: Clip desk links for an input
+      description: "Scope: clips:write. Each desk is a link (`/desk/{key}`) where people without an account watch the input's live DVR window and cut clips."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "200": { description: Desks, content: { application/json: { schema: { type: object, properties: { data: { type: array, items: { $ref: "#/components/schemas/ClipDesk" } } } } } } }
+    post:
+      tags: [DVR, clips & recordings]
+      summary: Create a clip desk link
+      description: |
+        Scope: clips:write. The input needs the rolling DVR buffer. Anyone with the link can watch the input and make up
+        to 60 clips an hour, each up to `max_clip_s`, kept on this server. With `allow_archive` they can also play and clip
+        archived footage; with `allow_precise`, frame-accurate (re-encoded) clips.
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 80 }
+                expires_in_s: { type: integer, default: 0, description: "0 = until revoked" }
+                max_clip_s: { type: integer, minimum: 5, maximum: 3600, default: 180 }
+                allow_archive: { type: boolean, default: false }
+                allow_precise: { type: boolean, default: false }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/ClipDesk" } } } }
+        "409": { description: The input has no DVR buffer }
+  /desks/{id}:
+    delete:
+      tags: [DVR, clips & recordings]
+      summary: Revoke a clip desk link
+      description: "Scope: clips:write. The link stops working at once; clips made with it are kept."
+      parameters: [{ $ref: "#/components/parameters/ID" }]
+      responses:
+        "204": { description: Revoked }
+  /public/desks/{key}:
+    get:
+      tags: [DVR, clips & recordings]
+      summary: A clip desk's state (no login)
+      description: |
+        The key from the desk link. Returns the input's name, whether it is live, signed DVR (and, if allowed, archive)
+        playlist URLs, and the desk's limits. Also: `GET /public/desks/{key}/clips`, `POST /public/desks/{key}/clips`
+        (`start_at`/`end_at` in unix ms or `seconds`, plus `title`), `PATCH /public/desks/{key}/clips/{clip}` (`title`) and
+        `GET /public/desks/{key}/clips/{clip}/file` (`?download=1` for an attachment).
+      security: []
+      parameters: [{ name: key, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Desk state }
+        "404": { description: Unknown, expired or revoked link }
+
   /streams/{id}/clip:
     post:
       tags: [DVR, clips & recordings]
       summary: Cut a clip from the DVR window
       description: |
         Scope: clips:write. `{id}` is the input id (also available as `POST /inputs/{id}/clip`). The clip covers
-        `[now − end_offset − seconds, now − end_offset]`, starts on the keyframe at or before the start, and is remuxed
+        `[now − end_offset − seconds, now − end_offset]`, or `start_at`–`end_at` (unix ms, up to an hour), which may
+        reach back into the DVR archive. It starts on the keyframe at or before the start, and is remuxed
         (no encoding) to an MP4 with the moov atom first. `precise: true` re-encodes the clip so it starts on the exact
         frame. `destination` `s3` or `both` uploads to `storage_id` (default: the default storage target).
         Emits `recording.clip_ready` with a download URL and, for S3, the object URL.
@@ -961,6 +1067,9 @@ paths:
               properties:
                 seconds: { type: integer, minimum: 1, maximum: 3600, default: 30 }
                 end_offset: { type: integer, minimum: 0, default: 0, description: Seconds before now the clip ends }
+                start_at: { type: integer, description: "Absolute start (unix ms), with end_at, instead of seconds/end_offset" }
+                title: { type: string, maxLength: 120 }
+                end_at: { type: integer }
                 precise: { type: boolean, default: false }
                 destination: { type: string, enum: [local, s3, both], default: local }
                 storage_id: { type: string }
@@ -1938,6 +2047,8 @@ components:
         restore_after_ms: { type: integer, default: 3000, description: The primary must be healthy this long before it returns }
         dvr_enabled: { type: boolean, default: false }
         dvr_window_s: { type: integer, default: 7200 }
+        dvr_archive_storage_id: { type: string, description: Archive footage that ages out of the window to this storage target (no encoding) }
+        dvr_archive_keep_s: { type: integer, default: 0, description: "How old archived footage may get before it is deleted, counted from when it was recorded. 0 keeps it until deleted; otherwise longer than dvr_window_s." }
         record_enabled: { type: boolean, default: false, description: Record every live session }
         record_format: { type: string, enum: [fmp4, mkv], default: fmp4 }
         record_rotate: { type: string, enum: [session, hourly, size], default: session }
@@ -2071,6 +2182,20 @@ components:
         since: { type: integer }
         slate: { type: string, description: "ready, preparing, waiting for the primary's format, or an error" }
 
+    ClipDesk:
+      type: object
+      properties:
+        id: { type: string }
+        input_id: { type: string }
+        name: { type: string }
+        url: { type: string, description: The link to share }
+        allow_archive: { type: boolean }
+        allow_precise: { type: boolean }
+        max_clip_s: { type: integer }
+        expires_at: { type: integer }
+        expired: { type: boolean }
+        created_at: { type: integer }
+        last_used_at: { type: integer }
     DVRStatus:
       type: object
       properties:

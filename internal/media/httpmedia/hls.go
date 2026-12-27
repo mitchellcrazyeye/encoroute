@@ -53,7 +53,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	switch {
-	case parts[0] == "hls" && len(parts) >= 3 && (parts[2] == "dvr.m3u8" || parts[2] == "dvr"):
+	case parts[0] == "hls" && len(parts) >= 3 && (parts[2] == "dvr.m3u8" || parts[2] == "dvr" || parts[2] == "archive.m3u8" || parts[2] == "archive"):
 		h.Engine.ServeDVR(w, r, parts[1], strings.Join(parts[2:], "/"))
 	case parts[0] == "hls" && len(parts) >= 3:
 		h.serveHLS(w, r, parts[1])

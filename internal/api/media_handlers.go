@@ -105,6 +105,8 @@ type inputRequest struct {
 	RecordRotate           *string         `json:"record_rotate"`
 	RecordStorageID        *string         `json:"record_storage_id"`
 	RecordDeleteLocal      *bool           `json:"record_delete_local"`
+	DVRArchiveStorageID    *string         `json:"dvr_archive_storage_id"`
+	DVRArchiveKeepS        *int            `json:"dvr_archive_keep_s"`
 	Tags                   []string        `json:"tags"`
 	UIPosition             json.RawMessage `json:"ui_position"`
 }
@@ -171,6 +173,10 @@ func (s *Server) applyInput(in *store.Input, req inputRequest, create bool) erro
 	setStr(&in.RecordFormat, req.RecordFormat)
 	setStr(&in.RecordRotate, req.RecordRotate)
 	setStr(&in.RecordStorageID, req.RecordStorageID)
+	setStr(&in.DVRArchiveStorageID, req.DVRArchiveStorageID)
+	if req.DVRArchiveKeepS != nil {
+		in.DVRArchiveKeepS = *req.DVRArchiveKeepS
+	}
 	for _, p := range []struct {
 		dst *int
 		v   *int
@@ -195,6 +201,9 @@ func (s *Server) applyInput(in *store.Input, req inputRequest, create bool) erro
 	}
 	if in.DVRWindowS < 60 || in.DVRWindowS > 7*24*3600 {
 		return errors.New("dvr_window_s must be 60–604800")
+	}
+	if in.DVRArchiveKeepS != 0 && (in.DVRArchiveKeepS <= in.DVRWindowS || in.DVRArchiveKeepS > 10*365*24*3600) {
+		return errors.New("dvr_archive_keep_s must be 0 (keep until deleted) or longer than dvr_window_s, up to 10 years")
 	}
 	if in.RecordFormat != "fmp4" && in.RecordFormat != "mkv" {
 		return errors.New("record_format must be fmp4 or mkv")
@@ -370,6 +379,7 @@ func (s *Server) updateInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wasPush := in.Mode == "push"
+	keep := in.DVRArchiveKeepS
 	if err := s.applyInput(in, req, false); err != nil {
 		s.fail(w, r, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -385,6 +395,12 @@ func (s *Server) updateInput(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.SaveInput(r.Context(), in, false); err != nil {
 		s.storeErr(w, r, err, "input (slug)")
 		return
+	}
+	if in.DVRArchiveKeepS != keep {
+		// Retention counts from when the footage was recorded, so it applies to what is archived.
+		if err := s.Store.SetDVRArchiveRetention(r.Context(), in.ID, in.DVRArchiveKeepS); err != nil {
+			s.Log.Warn("dvr archive retention", "input", in.ID, "err", err)
+		}
 	}
 	s.audit(r, "input.update", "input", in.ID, nil)
 	s.reconcile(r.Context())

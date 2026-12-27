@@ -43,6 +43,10 @@ function Stat({ label, value, tone }: { label: string; value: React.ReactNode; t
   );
 }
 
+const day = 86400;
+const archiveKeeps: [number, string][] = [[day, "1 day"], [2 * day, "2 days"], [4 * day, "4 days"], [7 * day, "1 week"],
+  [14 * day, "2 weeks"], [30 * day, "30 days"], [90 * day, "90 days"], [365 * day, "1 year"], [0, "Until I delete it"]];
+
 export function InputPanel({ input, onClose }: { input: Input; onClose: () => void }) {
   const { graph, reload } = useGraphCtx();
   const { can } = useAuth();
@@ -66,7 +70,8 @@ export function InputPanel({ input, onClose }: { input: Input; onClose: () => vo
   const save = async () => {
     try {
       const fields = ["name", "enabled", "on_demand", "source_url", "backup_input_id", "slate_id", "failover_timeout_ms", "restore_after_ms",
-        "dvr_enabled", "dvr_window_s", "record_enabled", "record_format", "record_rotate", "record_storage_id", "record_delete_local"] as const;
+        "dvr_enabled", "dvr_window_s", "dvr_archive_storage_id", "dvr_archive_keep_s",
+        "record_enabled", "record_format", "record_rotate", "record_storage_id", "record_delete_local"] as const;
       const body: Record<string, unknown> = {};
       for (const k of fields) if (form[k] !== input[k]) body[k] = form[k] ?? "";
       if (input.mode !== "pull") delete body.source_url;
@@ -238,11 +243,21 @@ export function InputPanel({ input, onClose }: { input: Input; onClose: () => vo
           </div>
           <div className="pt-1 text-[11px] font-semibold uppercase tracking-wider text-ink-2">DVR</div>
           <Toggle checked={form.dvr_enabled} onChange={(v) => set("dvr_enabled", v)} label="Rolling DVR buffer" hint="Keeps the last window on disk for scrubbing and clips. No encoding." />
-          {form.dvr_enabled && (
+          {form.dvr_enabled && (<>
             <Field label="Window"><select className="input" value={form.dvr_window_s} onChange={(e) => set("dvr_window_s", +e.target.value)}>
-              {[[300, "5 minutes"], [1800, "30 minutes"], [3600, "1 hour"], [7200, "2 hours"], [21600, "6 hours"], [86400, "24 hours"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              {[[300, "5 minutes"], [1800, "30 minutes"], [3600, "1 hour"], [7200, "2 hours"], [10800, "3 hours"], [21600, "6 hours"], [86400, "24 hours"]].map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select></Field>
-          )}
+            <Field label="When footage leaves the window"><select className="input" value={form.dvr_archive_storage_id ?? ""} onChange={(e) => set("dvr_archive_storage_id", e.target.value)}>
+              <option value="">Delete it</option>
+              {graph.storage.map((s) => <option key={s.id} value={s.id}>Archive it to {s.name}{s.kind === "local" ? " (this server)" : ""}</option>)}
+            </select></Field>
+            {form.dvr_archive_storage_id && (<>
+              <Field label="Keep archived footage for"><select className="input" value={form.dvr_archive_keep_s ?? 0} onChange={(e) => set("dvr_archive_keep_s", +e.target.value)}>
+                {archiveKeeps.filter(([v]) => v === 0 || v > form.dvr_window_s).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select></Field>
+              <div className="text-[11px] text-ink-3 -mt-1">Uploaded as recorded in 10-minute files, no encoding. Counted from when it was recorded, then deleted from the bucket. Play it back and clip it from the DVR page.</div>
+            </>)}
+          </>)}
           <Toggle checked={form.record_enabled} onChange={(v) => set("record_enabled", v)} label="Record every session" hint="Continuous recording whenever the input is live (uses the DVR buffer)." />
           {/* These apply to every recording of this input, including ones started with the Record button. */}
           {(

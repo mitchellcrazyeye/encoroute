@@ -371,16 +371,19 @@ type Clip struct {
 	Error        string `json:"error,omitempty"`
 	CreatedAt    int64  `json:"created_at"`
 	CompletedAt  int64  `json:"completed_at,omitempty"`
+	Title        string `json:"title,omitempty"`
+	DeskID       string `json:"desk_id,omitempty"` // made through a clip desk link
 }
 
 const clipCols = `id, COALESCE(input_id,''), COALESCE(requested_by,''), seconds, end_offset_s, precise, destination, status,
 	COALESCE(range_start_at,0), COALESCE(range_end_at,0), COALESCE(local_path,''), COALESCE(storage_id,''), COALESCE(object_key,''),
-	COALESCE(bytes,0), COALESCE(error,''), created_at, COALESCE(completed_at,0)`
+	COALESCE(bytes,0), COALESCE(error,''), created_at, COALESCE(completed_at,0), COALESCE(title,''), COALESCE(desk_id,'')`
 
 func scanClip(r scanner) (*Clip, error) {
 	c := &Clip{}
 	if err := r.Scan(&c.ID, &c.InputID, &c.RequestedBy, &c.Seconds, &c.EndOffsetS, &c.Precise, &c.Destination, &c.Status,
-		&c.RangeStartAt, &c.RangeEndAt, &c.LocalPath, &c.StorageID, &c.ObjectKey, &c.Bytes, &c.Error, &c.CreatedAt, &c.CompletedAt); err != nil {
+		&c.RangeStartAt, &c.RangeEndAt, &c.LocalPath, &c.StorageID, &c.ObjectKey, &c.Bytes, &c.Error, &c.CreatedAt, &c.CompletedAt,
+		&c.Title, &c.DeskID); err != nil {
 		return nil, notFound(err)
 	}
 	c.HasLocal = c.LocalPath != ""
@@ -389,9 +392,39 @@ func scanClip(r scanner) (*Clip, error) {
 
 func (s *Store) CreateClip(ctx context.Context, c *Clip) error {
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO clips (id, input_id, requested_by, seconds, end_offset_s, precise, destination,
-		status, created_at) VALUES (?,?,?,?,?,?,?,?,?)`, c.ID, nullStr(c.InputID), nullStr(c.RequestedBy), c.Seconds, c.EndOffsetS,
-		b2i(c.Precise), c.Destination, c.Status, c.CreatedAt)
+		status, created_at, title, desk_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, c.ID, nullStr(c.InputID), nullStr(c.RequestedBy), c.Seconds,
+		c.EndOffsetS, b2i(c.Precise), c.Destination, c.Status, c.CreatedAt, nullStr(c.Title), nullStr(c.DeskID))
 	return err
+}
+
+// SetClipTitle renames a clip.
+func (s *Store) SetClipTitle(ctx context.Context, id, title string) error {
+	return affected(s.DB.ExecContext(ctx, `UPDATE clips SET title = ? WHERE id = ?`, nullStr(title), id))
+}
+
+// ListDeskClips returns the clips made through a clip desk, newest first.
+func (s *Store) ListDeskClips(ctx context.Context, deskID string, limit int) ([]*Clip, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+clipCols+` FROM clips WHERE desk_id = ? ORDER BY created_at DESC LIMIT ?`, deskID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Clip{}
+	for rows.Next() {
+		c, err := scanClip(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// CountDeskClipsSince counts a desk's clips created after t (unix ms), for rate limiting.
+func (s *Store) CountDeskClipsSince(ctx context.Context, deskID string, t int64) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM clips WHERE desk_id = ? AND created_at > ?`, deskID, t).Scan(&n)
+	return n, err
 }
 
 func (s *Store) UpdateClip(ctx context.Context, c *Clip) error {

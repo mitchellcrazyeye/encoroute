@@ -62,6 +62,7 @@ export type Input = {
   backup_input_id?: string; slate_id?: string; failover_enabled: boolean; failover_timeout_ms: number; restore_after_ms: number;
   dvr_enabled: boolean; dvr_window_s: number; record_enabled: boolean; record_format: "fmp4" | "mkv";
   record_rotate: "session" | "hourly" | "size"; record_storage_id?: string; record_delete_local: boolean;
+  dvr_archive_storage_id?: string; dvr_archive_keep_s: number;
   tags: string[]; ui_position?: UIPos; created_at: number; updated_at: number;
   has_source_secret?: boolean; stream_key?: string; stream_key_prefix?: string; ingest?: IngestURL[]; status?: Stats;
 };
@@ -116,7 +117,12 @@ export type Clip = {
   id: string; input_id: string; seconds: number; end_offset: number; precise: boolean; destination: string;
   status: "pending" | "processing" | "ready" | "failed"; range_start_at?: number; range_end_at?: number;
   has_local?: boolean; storage_id?: string; object_key?: string; bytes?: number; error?: string;
-  created_at: number; completed_at?: number;
+  created_at: number; completed_at?: number; title?: string; desk_id?: string;
+};
+
+export type ClipDesk = {
+  id: string; input_id: string; name: string; url: string; allow_archive: boolean; allow_precise: boolean;
+  max_clip_s: number; expires_at?: number; expired: boolean; created_at: number; last_used_at?: number;
 };
 
 export type RecordingFile = {
@@ -207,4 +213,11 @@ export type StorageUsage = {
     id: string; name: string; kind: "local" | "s3"; location: string; bytes: number; objects: number;
     groups: { name: string; bytes: number; objects: number }[]; truncated?: boolean; error?: string; scanned_at: number;
   }[];
+};
+
+export type DVRArchiveSpan = { start_at: number; end_at: number; bytes: number };
+export type DVRArchiveInfo = {
+  archive: { input_id: string; input_name: string; chunks: number; bytes: number; pending: number; failed: number;
+    oldest_at?: number; newest_at?: number; spans: DVRArchiveSpan[] };
+  storage_id?: string; storage_name?: string; keep_s?: number; window_s?: number; playlist_url?: string; expires_at?: number;
 };

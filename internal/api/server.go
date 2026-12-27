@@ -117,6 +117,13 @@ func New(d Deps) http.Handler {
 
 		r.Get("/ws", s.websocket)
 		r.Get("/public/embeds/{id}", s.publicEmbed)
+		r.Route("/public/desks/{key}", func(r chi.Router) {
+			r.Get("/", s.publicDesk)
+			r.Get("/clips", s.publicDeskClips)
+			r.Post("/clips", s.publicDeskClip)
+			r.Patch("/clips/{clip}", s.publicDeskRename)
+			r.Get("/clips/{clip}/file", s.publicDeskFile)
+		})
 		r.Get("/dl", s.signedDownload)
 		r.Get("/public/timelapses/{id}/frames/{frame}", s.frameImage)
 		r.Get("/public/media/{id}/{what:file|thumb}", s.mediaFile)
@@ -163,9 +170,13 @@ func New(d Deps) http.Handler {
 				r.With(s.requireScope("inputs:write")).Post("/{id}/end", s.endInput)
 				r.With(s.requireScope("inputs:write")).Post("/{id}/playlist", s.mediaControl)
 				r.With(s.requireScope("dvr:read")).Get("/{id}/dvr", s.getDVR)
+				r.With(s.requireScope("dvr:read")).Get("/{id}/dvr/archive", s.getDVRArchive)
+				r.With(s.requireScope("recordings:write")).Delete("/{id}/dvr/archive", s.deleteDVRArchive)
 				r.With(s.requireScope("inputs:read")).Get("/{id}/preview", s.inputPreview)
 				r.With(s.requireScope("stats:read")).Get("/{id}/history", s.inputHistory)
 				r.With(s.requireScope("clips:write")).Post("/{id}/clip", s.createClip)
+				r.With(s.requireScope("clips:write")).Get("/{id}/desks", s.listDesks)
+				r.With(s.requireScope("clips:write")).Post("/{id}/desks", s.createDesk)
 				r.With(s.requireScope("recordings:write")).Post("/{id}/recordings", s.startRecording)
 			})
 			r.Route("/media", func(r chi.Router) {
@@ -177,11 +188,13 @@ func New(d Deps) http.Handler {
 			})
 			// The spec's name for clipping: POST /streams/{id}/clip (id = input id).
 			r.With(s.requireScope("clips:write")).Post("/streams/{id}/clip", s.createClip)
+			r.With(s.requireScope("clips:write")).Delete("/desks/{id}", s.deleteDesk)
 			r.Route("/clips", func(r chi.Router) {
 				r.With(s.requireScope("recordings:read")).Get("/", s.listClips)
 				r.With(s.requireScope("recordings:read")).Get("/{id}", s.getClip)
 				r.With(s.requireScope("recordings:read")).Get("/{id}/download", s.downloadClip)
 				r.With(s.requireScope("recordings:write")).Delete("/{id}", s.deleteClip)
+				r.With(s.requireScope("recordings:write")).Patch("/{id}", s.renameClip)
 			})
 			r.Route("/recordings", func(r chi.Router) {
 				r.With(s.requireScope("recordings:read")).Get("/", s.listRecordings)
@@ -599,6 +612,11 @@ func (s *Server) spa() http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("X-Frame-Options", "DENY") // embeddable players get their own route in Step 5
+		if strings.HasPrefix(r.URL.Path, "/desk/") {
+			// The link's key is in the path: keep it out of referrers and search engines.
+			h.Set("Referrer-Policy", "no-referrer")
+			h.Set("X-Robots-Tag", "noindex")
+		}
 		p := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if p == "" || p == "." {
 			p = "index.html"

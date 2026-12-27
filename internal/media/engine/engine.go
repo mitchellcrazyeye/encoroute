@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -135,6 +137,7 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 	go e.statsLoop()
 	go e.uploadLoop()
+	go e.archiveJanitor()
 	return nil
 }
 
@@ -276,6 +279,9 @@ func (e *Engine) Reconcile(ctx context.Context) error {
 	}
 	for _, in := range removed {
 		in.shutdown()
+		// The input was deleted: its DVR window goes too. Recordings and archived chunks hold their
+		// own hard links or copies, so they are unaffected.
+		os.RemoveAll(filepath.Join(e.cfg.DataDir, "dvr", in.ID))
 	}
 	for _, in := range changed {
 		in.apply()
